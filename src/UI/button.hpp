@@ -34,6 +34,7 @@ struct Button : Drawable, public Pixel::LifetimeToken {
         std::uint32_t color = 0xFFFFFFFF;
         std::uint32_t disabledColor = 0xFFBBBBBB;
         bool center = false;
+        Pixel::OBJ::FontPreset font = Pixel::OBJ::Text::defaultFont();
     } text;
 
     struct Style {
@@ -239,6 +240,7 @@ struct Button : Drawable, public Pixel::LifetimeToken {
             if (!runtime.label)
                 runtime.label = std::make_unique<OBJ::Text>(0, 0, label);
 
+            runtime.label->setFont(text.font);
             runtime.label->value = label;
             runtime.label->size = text.size;
 

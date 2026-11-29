@@ -12,9 +12,89 @@
 #include <cstdint>
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
+#include <fstream>
+#include <initializer_list>
 #include <memory>
 
 namespace Pixel::OBJ {
+
+// ------------------------------------------------------------
+// BUNDLED FONT PRESETS
+// ------------------------------------------------------------
+
+// Inter is the default "normal" font; DejaVu Sans is the fallback.
+// All presets ship in fonts/ and are UTF-8 capable (Latin, Greek,
+// Cyrillic, ...). CJK needs a separate font.
+enum class FontPreset {
+    Inter,
+    JetBrainsMono,
+    Sans,
+    Mono,
+    Serif
+};
+
+inline const char* fontPresetFile(FontPreset preset) noexcept {
+    switch (preset) {
+        case FontPreset::JetBrainsMono:
+            return "JetBrainsMono-Regular.ttf";
+        case FontPreset::Sans:
+            return "DejaVuSans.ttf";
+        case FontPreset::Mono:
+            return "DejaVuSansMono.ttf";
+        case FontPreset::Serif:
+            return "DejaVuSerif.ttf";
+        case FontPreset::Inter:
+        default:
+            return "Inter-Regular.ttf";
+    }
+}
+
+inline const char* fontPresetFamily(FontPreset preset) noexcept {
+    switch (preset) {
+        case FontPreset::JetBrainsMono:
+            return "JetBrains Mono";
+        case FontPreset::Sans:
+            return "DejaVu Sans";
+        case FontPreset::Mono:
+            return "DejaVu Sans Mono";
+        case FontPreset::Serif:
+            return "DejaVu Serif";
+        case FontPreset::Inter:
+        default:
+            return "Inter";
+    }
+}
+
+// Find the shipped font file. CMake defines PIXEL_FONT_DIR; direct g++
+// builds fall back to the usual source/build directory layouts.
+inline std::string bundledFontPath(FontPreset preset) {
+    const std::string file = fontPresetFile(preset);
+
+    const auto exists = [](const std::string& path) {
+        return std::ifstream(path, std::ios::binary).good();
+    };
+
+#ifdef PIXEL_FONT_DIR
+    const std::string configured = std::string(PIXEL_FONT_DIR) + "/" + file;
+    if (exists(configured))
+        return configured;
+#endif
+
+    if (const char* env = std::getenv("PIXEL_FONTS_DIR")) {
+        const std::string fromEnv = std::string(env) + "/" + file;
+        if (exists(fromEnv))
+            return fromEnv;
+    }
+
+    for (const char* base : {"fonts", "../fonts", "../../fonts"}) {
+        const std::string candidate = std::string(base) + "/" + file;
+        if (exists(candidate))
+            return candidate;
+    }
+
+    return {};
+}
 
 class Text {
 private:
@@ -42,10 +122,18 @@ private:
     FT_Face face_ = nullptr;
     std::string fontPath_;
 
+    FontPreset fontPreset_ = FontPreset::Inter;
+    bool hasFontPreset_ = false;
+
     // Pixel size currently applied to face_. FT_Set_Pixel_Sizes() is
     // comparatively expensive, so it is only called when size actually
     // differs from this value.
     unsigned int appliedSize_ = 0;
+
+    static FontPreset& defaultPreset() {
+        static FontPreset preset = FontPreset::Inter;
+        return preset;
+    }
 
 public:
     int x = 0;
@@ -58,7 +146,12 @@ public:
 
     Text(int x, int y, const std::string& value)
         : x(x), y(y), value(value) {
-        initialize();
+        initialize(defaultPreset());
+    }
+
+    Text(int x, int y, const std::string& value, FontPreset preset)
+        : x(x), y(y), value(value) {
+        initialize(preset);
     }
 
     ~Text() {
@@ -79,7 +172,9 @@ public:
         copy->color = color;
         copy->size = size;
 
-        if (!fontPath_.empty())
+        if (hasFontPreset_)
+            copy->setFont(fontPreset_);
+        else if (!fontPath_.empty())
             copy->setFont(fontPath_);
 
         return copy;
@@ -87,6 +182,23 @@ public:
 
     bool isReady() const {
         return face_ != nullptr;
+    }
+
+    // Affects Text objects created afterwards, including Button labels.
+    static void setDefaultFont(FontPreset preset) {
+        defaultPreset() = preset;
+    }
+
+    static FontPreset defaultFont() {
+        return defaultPreset();
+    }
+
+    FontPreset getFontPreset() const {
+        return fontPreset_;
+    }
+
+    bool usesPreset() const {
+        return hasFontPreset_;
     }
 
     const std::string& getFontPath() const {
@@ -139,7 +251,36 @@ public:
         face_ = newFace;
         fontPath_ = path;
         appliedSize_ = size;
+        hasFontPreset_ = false;
 
+        return true;
+    }
+
+    bool setFont(FontPreset preset) {
+        if (face_ && hasFontPreset_ && fontPreset_ == preset)
+            return true;
+
+        std::string path = bundledFontPath(preset);
+        bool usedFallback = false;
+
+        // Explicit fallback: never let Fontconfig resolve "Inter" to some
+        // unrelated system font when the bundled file is missing.
+        if (path.empty() && preset != FontPreset::Sans) {
+            path = bundledFontPath(FontPreset::Sans);
+            usedFallback = !path.empty();
+        }
+
+        if (path.empty()) {
+            if (!findFont(fontPresetFamily(FontPreset::Sans), path))
+                return false;
+            usedFallback = true;
+        }
+
+        if (!setFont(path))
+            return false;
+
+        fontPreset_ = usedFallback ? FontPreset::Sans : preset;
+        hasFontPreset_ = true;
         return true;
     }
 
@@ -406,11 +547,12 @@ private:
         return true;
     }
 
-    void initialize() {
+    void initialize(FontPreset preset) {
         if (!runtime().library)
             return;
 
-        if (!setFont("sans-serif")) {
+        if (!setFont(preset)) {
+            // Last-resort system lookup if the bundled files are missing.
             if (!setFont("DejaVu Sans")) {
                 setFont("Liberation Sans");
             }

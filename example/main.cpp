@@ -13,14 +13,20 @@ int main() {
 
     window.setName("Pixel Animation");
 
+    // Font presets: Inter (default), JetBrainsMono, Sans, Mono, Serif.
+    // Bundled in fonts/; DejaVu Sans is used automatically if one is missing.
+    Pixel::OBJ::Text::setDefaultFont(Pixel::OBJ::FontPreset::Inter);
+
     Pixel::UI::Run run(window);
 
     // --------------------------------------------------------
     // FRAME + TEXT
     // --------------------------------------------------------
 
-    Pixel::OBJ::Text text(0, 0, "Hello Pixel");
-    text.color = Color::RGB_WHITE;
+    Pixel::OBJ::Text text(
+        0, 0, "Hällo Pixel — UTF-8", Pixel::OBJ::FontPreset::Inter
+    );
+    text.color = Color::RGBA_WHITE;
 
     Pixel::UI::Frame frame(window);
     frame.bounds = {40, 40, 200, 60};
@@ -29,7 +35,7 @@ int main() {
     Pixel::UI::Animation frameAnim;
     frameAnim.position = {true, 40, 40, 400, 300};
     frameAnim.size = {true, 200, 60, 300, 100};
-    frameAnim.color = {true, Color::RGB_RED, Color::RGB_BLUE};
+    frameAnim.color = {true, Color::RGBA_RED, Color::RGBA_BLUE};
     frameAnim.textSize = {true, 18, 48};
     frameAnim.visibility = {true, true, true};
     frameAnim.enabled = {true, true, true};
@@ -50,13 +56,14 @@ int main() {
     button.style.rounded = true;
     button.style.smooth  = true;
     button.text.center = true;
+    button.text.font = Pixel::OBJ::FontPreset::JetBrainsMono;
     button.bounds = {40, 140, 160, 50};
     button.create(window);
 
     Pixel::UI::Animation buttonAnim;
     buttonAnim.position = {true, 40, 140, 500, 400};
     buttonAnim.size = {true, 160, 50, 240, 80};
-    buttonAnim.color = {true, Color::RGB_GREEN, Color::RGB_DARKGREEN};
+    buttonAnim.color = {true, Color::RGBA_GREEN, Color::RGBA_DARKGREEN};
     buttonAnim.cornerRadius = {true, 4.0f, 24.0f};
     buttonAnim.visibility = {true, true, true};
     buttonAnim.enabled = {true, true, true};
@@ -74,7 +81,7 @@ int main() {
     // --------------------------------------------------------
 
     Pixel::OBJ::Shape shape;
-    shape.color = Color::RGB_YELLOW;
+    shape.color = Color::RGBA_YELLOW;
     shape.isFilled = true;
     shape.smooth = true;
 
@@ -85,7 +92,7 @@ int main() {
     Pixel::UI::Animation shapeAnim;
     shapeAnim.position = {true, 40, 240, 600, 500};
     shapeAnim.size = {true, 100, 100, 180, 180};
-    shapeAnim.color = {true, Color::RGB_YELLOW2, Color::RGB_WHITE};
+    shapeAnim.color = {true, Color::RGBA_YELLOW2, Color::RGBA_WHITE};
     shapeAnim.cornerRadius = {true, 0.0f, 20.0f};
     shapeAnim.rotation = {true, 0, 0, 0, 0, 0, 180};
     shapeAnim.scale = {true, 1, 1, 2.0f, 2.0f};

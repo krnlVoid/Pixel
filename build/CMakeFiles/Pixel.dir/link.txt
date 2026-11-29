@@ -1,1 +1,1 @@
-/usr/bin/c++ -O3 -DNDEBUG CMakeFiles/Pixel.dir/example/main.cpp.o -o Pixel  /usr/lib/x86_64-linux-gnu/libSDL2.so /usr/lib/x86_64-linux-gnu/libfreetype.so /usr/lib/x86_64-linux-gnu/libfreetype.so -lfontconfig 
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/Pixel.dir/link.d CMakeFiles/Pixel.dir/example/main.cpp.o -o Pixel  /usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0.3200.74 /usr/lib/x86_64-linux-gnu/libfreetype.so -lfontconfig

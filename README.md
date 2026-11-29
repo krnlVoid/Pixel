@@ -58,7 +58,8 @@ the library — not just consume it.
 | CMake ≥ 3.16 | Build driver | `cmake_minimum_required` |
 | SDL2 | Window, renderer, streaming texture, events | `find_package(SDL2 REQUIRED)` |
 | FreeType | Glyph loading and rasterization | `find_package(Freetype REQUIRED)` |
-| Fontconfig | Resolving font families to font files | `pkg_check_modules(FONTCONFIG REQUIRED fontconfig)` |
+| Fontconfig | Last-resort font family lookup | `pkg_check_modules(FONTCONFIG REQUIRED fontconfig)` |
+| Bundled TTF fonts | Default `Inter`, `JetBrainsMono`, DejaVu fallbacks | `fonts/` + `PIXEL_FONT_DIR` |
 | Linux framebuffer headers | TTY backend (`<linux/fb.h>`) | system headers |
 
 On Debian/Ubuntu:
@@ -78,6 +79,18 @@ cmake --build build
 ./build/Pixel
 ```
 
+This uses the system SDL2 through `SDL2::SDL2` and FreeType through
+`Freetype::Freetype`; Fontconfig libraries come from `pkg-config`. The result
+is a normal dynamically linked executable:
+
+```bash
+file build/Pixel
+ldd build/Pixel
+```
+
+You will see `dynamically linked` plus shared libraries such as `libSDL2-2.0`,
+`libfreetype`, `libfontconfig`, `libstdc++` and `libc`.
+
 The VS Code workspace provides three tasks:
 
 - `CMake: Configure` — runs `cmake -S . -B build`
@@ -90,7 +103,7 @@ If no build type is selected, `CMakeLists.txt` defaults to `Release`. The
 per-pixel transform path is roughly eight times slower without optimisation;
 pass `-DCMAKE_BUILD_TYPE=Debug` explicitly if you need debug symbols.
 
-Because the project is header-only, a direct compile also works:
+Because the project is header-only, a direct dynamic compile also works:
 
 ```bash
 g++ -O3 -std=c++20 example/main.cpp \
@@ -104,12 +117,11 @@ See [Known limitations](#known-limitations) before splitting it into several `.c
 files.
 
 > **CMake details.** `project(Pixel)` does not restrict languages, so CMake also
-> enables C even though the sources are C++ only; use
-> `project(Pixel LANGUAGES CXX)` if that matters. Fontconfig include directories
-> are passed, but `FONTCONFIG_LIBRARY_DIRS` is not, which can break builds with
-> a non-standard library path. `SDL2::SDL2` is assumed to exist; older CMake
-> SDL2 packages may expose only `${SDL2_LIBRARIES}`. `Freetype::Freetype` is
-> linked twice, which is harmless but redundant.
+> enables C. Fontconfig include directories are passed, but
+> `FONTCONFIG_LIBRARY_DIRS` is not, which can break builds with a non-standard
+> library path. `SDL2::SDL2` and `Freetype::Freetype` are assumed to exist;
+> older CMake packages may expose only `${SDL2_LIBRARIES}` /
+> `${FREETYPE_LIBRARIES}`.
 
 ---
 
@@ -167,7 +179,7 @@ Key design decisions:
 | `src/transformed.hpp` | `Pixel::TransformedTarget<T>` render adapter | `transform.hpp` |
 | `src/obj/obj.hpp` | `Object`, `Shape`, rectangle/line/circle helpers, circle deformation, `OBJ::Help::objects` / `Help::render()` / `Help::fillPolygon()` | `screen.hpp`, `lifetime.hpp`, `transform.hpp` |
 | `src/obj/obj2.hpp` | `rounded()` polygon generation, `ShapeType`, `OBJ::draw()` | `obj.hpp` |
-| `src/obj/text.hpp` | `OBJ::Text`, FreeType runtime, Fontconfig lookup | `obj2.hpp` |
+| `src/obj/text.hpp` | `OBJ::Text`, `FontPreset` presets, FreeType runtime, Fontconfig fallback | `obj2.hpp` |
 | `src/IO/screen.hpp` | `_Screen::Screen_`, framebuffer mmap backend | `help.hpp` |
 | `src/IO/render.hpp` | `Pixel::IO` object list and `render()` (see note below) | `screen.hpp`, `text.hpp` |
 | `src/UI/window.hpp` | `Animatable`, `Drawable`, `Window` | SDL2, `help.hpp` |
@@ -475,9 +487,12 @@ button.action.onClick = []() { /* ... */ };
 | Group | Fields |
 |---|---|
 | `bounds` | `x`, `y`, `width`, `height` |
-| `text` | `text`, `size`, `color`, `disabledColor`, `center` |
+| `text` | `text`, `size`, `color`, `disabledColor`, `center`, `font` (`FontPreset`) |
 | `style` | `color`, `hoverColor`, `pressedColor`, `disabledColor`, `rounded`, `smooth`, `cornerRadius` |
 | `state` | `hover`, `leave`, `click`, `lclick`, `pressed`, `enabled`, `visible` |
+
+`button.text.font` selects the label's `FontPreset`; changing it is applied on
+the next draw.
 
 `Button` is **not copyable** (it owns a `std::unique_ptr<OBJ::Text>` for its
 runtime label). It is currently still implicitly movable, but moving a
@@ -623,12 +638,14 @@ Notes for developers:
 `Pixel::OBJ::Text` wraps a FreeType face and a Fontconfig lookup.
 
 ```cpp
-Pixel::OBJ::Text text(40, 40, "Hello");
+Pixel::OBJ::Text text(40, 40, "Hällo — UTF-8",
+                      Pixel::OBJ::FontPreset::Inter);
 text.size  = 24;
 text.color = Color::RGBA_WHITE;
 
 bool ready = text.isReady();
-text.setFont("DejaVu Sans");
+text.setFont(Pixel::OBJ::FontPreset::JetBrainsMono);
+text.setFont("DejaVu Sans");  // direct path / family still works
 text.setSize(32);
 
 int ascender, descender;
@@ -637,6 +654,38 @@ int w = text.getWidth();
 
 text.draw(window);
 ```
+
+Predefined presets live in `fonts/` and can be chosen per object or globally
+for all `Text`/`Button` labels created afterwards:
+
+```cpp
+Pixel::OBJ::Text::setDefaultFont(Pixel::OBJ::FontPreset::Inter);
+```
+
+| Preset | File | Notes |
+|---|---|---|
+| `Inter` | `Inter-Regular.ttf` | default "normal" font |
+| `JetBrainsMono` | `JetBrainsMono-Regular.ttf` | monospace |
+| `Sans` | `DejaVuSans.ttf` | automatic fallback if a preset is missing |
+| `Mono` | `DejaVuSansMono.ttf` | sans monospace |
+| `Serif` | `DejaVuSerif.ttf` | serif |
+
+CMake passes `PIXEL_FONT_DIR`; direct builds fall back to `PIXEL_FONTS_DIR`
+or `fonts/`, `../fonts/`, `../../fonts/` relative to the working directory.
+
+Good font choices beyond the bundled presets:
+
+- **UI:** `Inter` (modern, readable at 12–20 px), `DejaVu Sans` (very complete
+  fallback), `Noto Sans` (broad Unicode coverage).
+- **Monospace/HUD:** `JetBrains Mono`, `DejaVu Sans Mono`, or
+  `Noto Sans Mono CJK` for Chinese/Japanese/Korean text.
+- **Pixel/retro:** `Press Start 2P` (8/16/24 px), `Silkscreen` (8/16 px),
+  `VT323`, `Pixelify Sans`. These are not bundled; install them into
+  `~/.local/share/fonts` and run `fc-cache -f`, or pass a direct path.
+
+`Text::size` is a real pixel size (`FT_Set_Pixel_Sizes`). Use integer
+multiples of a pixel font's native size to keep the edges sharp. Always use
+`RGBA_*` colours for text: `RGB_*` has alpha `0` and is invisible here.
 
 `clone()` returns an independent copy with its own FreeType face, the same
 font, value, size, color and position:
@@ -653,8 +702,10 @@ Implementation details:
   differs from the size applied to the face. Repeated `draw()`,
   `getWidth()` and `getVerticalMetrics()` calls reuse it, including when UI
   code assigns `text.size` directly each frame.
-- Font families are resolved through `FcFontMatch()`; fallback order is
-  `sans-serif`, `DejaVu Sans`, `Liberation Sans`.
+- Bundled preset files are tried first (`PIXEL_FONT_DIR`, `PIXEL_FONTS_DIR`,
+  relative `fonts/`). If a preset file is missing, DejaVu Sans is used;
+  Fontconfig's `FcFontMatch()` is only a last resort. UTF-8 decoding and
+  kerning are unchanged.
 - UTF-8 is decoded manually (`decodeUTF8`), malformed sequences become `U+FFFD`.
 - Kerning and grayscale/mono glyph bitmaps are supported; `blendPixel()`
   composites using source and destination alpha.
@@ -1269,7 +1320,7 @@ opacity once for the whole draw call.
 | Rounded frame shape does not appear | Fill `content.shape->bodyCorner` with absolute corner coordinates; `Frame::update()` does not do it. |
 | `SDL_CreateRenderer()` fails on a headless machine | `create()` requests only an accelerated renderer; try `SDL_RENDER_DRIVER=software` or add a software fallback. |
 | Crash after closing one of two windows | `close()` calls process-global `SDL_Quit()`; keep one window per process for now. |
-| Fonts do not render | Fontconfig could not find a font; try `text.setFont("/path/to/font.ttf")`. |
+| Fonts do not render | Bundled file was not found; check `fonts/`, `PIXEL_FONT_DIR` or `PIXEL_FONTS_DIR`. A direct path/family still works: `text.setFont("/path/to/font.ttf")`. |
 | Framebuffer init fails | No `/dev/fb0` permissions; check user group or run from a TTY. |
 | Framebuffer `clear()` fills the wrong area | `clear()` ignores `xoffset`/`yoffset`, unlike `setPixel()`/`getPixel()`. |
 
@@ -1285,6 +1336,13 @@ Pixel/
 │   ├── pixel.hpp        public umbrella header
 │   ├── color.hpp        RGB/RGBA constants
 │   └── help.hpp         common includes and isDISPLAY()
+├── fonts/
+│   ├── Inter-Regular.ttf          default UI font
+│   ├── JetBrainsMono-Regular.ttf  monospace preset
+│   ├── DejaVuSans.ttf             fallback / Sans preset
+│   ├── DejaVuSansMono.ttf         Mono preset
+│   ├── DejaVuSerif.ttf            Serif preset
+│   └── LICENSE-*.txt              font licenses
 ├── src/
 │   ├── lifetime.hpp     LifetimeToken
 │   ├── transform.hpp    Rotation / Scale / Transform
