@@ -6,6 +6,7 @@
 #include "../../include/help.hpp"
 
 #include <vector>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -102,10 +103,110 @@ private:
         unsigned int width_ = 0;
         unsigned int height_ = 0;
 
+        // Channel conversion tables. setPixel() used to do four multiply
+        // and divide operations per pixel; now it is four array lookups.
+        std::array<std::uint32_t, 256> redLUT_{};
+        std::array<std::uint32_t, 256> greenLUT_{};
+        std::array<std::uint32_t, 256> blueLUT_{};
+        std::array<std::uint32_t, 256> alphaLUT_{};
+
+        std::array<std::uint8_t, 256> redTo8_{};
+        std::array<std::uint8_t, 256> greenTo8_{};
+        std::array<std::uint8_t, 256> blueTo8_{};
+
+        std::uint32_t lastColor_ = 0;
+        std::uint32_t lastPacked_ = 0;
+        bool hasLastColor_ = false;
+
 
         // ====================================================
         // INITIALIZE
         // ====================================================
+
+        void buildLUTs() {
+            auto forward = [](
+                const fb_bitfield& field,
+                std::array<std::uint32_t, 256>& table,
+                bool alphaMode = false
+            ) {
+                const std::uint64_t mask =
+                    (std::uint64_t{1} << field.length) - 1;
+
+                for (unsigned int value = 0; value < 256; ++value) {
+                    const unsigned int channel =
+                        alphaMode && value == 0 ? 255u : value;
+
+                    table[value] = static_cast<std::uint32_t>(
+                        ((static_cast<std::uint64_t>(channel) * mask + 127) /
+                         255) << field.offset
+                    );
+                }
+            };
+
+            forward(screenInfo_.red, redLUT_);
+            forward(screenInfo_.green, greenLUT_);
+            forward(screenInfo_.blue, blueLUT_);
+            forward(screenInfo_.transp, alphaLUT_, true);
+
+            auto reverse = [](
+                const fb_bitfield& field,
+                std::array<std::uint8_t, 256>& table
+            ) {
+                table.fill(0);
+
+                if (field.length == 0 || field.length > 8)
+                    return;
+
+                const std::uint64_t maximum =
+                    (std::uint64_t{1} << field.length) - 1;
+
+                for (std::uint64_t value = 0; value <= maximum; ++value)
+                    table[value] = static_cast<std::uint8_t>(
+                        (value * 255 + maximum / 2) / maximum
+                    );
+            };
+
+            reverse(screenInfo_.red, redTo8_);
+            reverse(screenInfo_.green, greenTo8_);
+            reverse(screenInfo_.blue, blueTo8_);
+
+            hasLastColor_ = false;
+        }
+
+        std::uint32_t packColor(std::uint32_t color) {
+            if (hasLastColor_ && color == lastColor_)
+                return lastPacked_;
+
+            const std::uint32_t packed =
+                redLUT_[(color >> 16) & 0xFFu] |
+                greenLUT_[(color >> 8) & 0xFFu] |
+                blueLUT_[color & 0xFFu] |
+                alphaLUT_[(color >> 24) & 0xFFu];
+
+            lastColor_ = color;
+            lastPacked_ = packed;
+            hasLastColor_ = true;
+            return packed;
+        }
+
+        static std::uint8_t toChannel(
+            const fb_bitfield& field,
+            std::uint64_t value,
+            const std::array<std::uint8_t, 256>& table
+        ) {
+            if (field.length == 0)
+                return 0;
+
+            const std::uint64_t maximum =
+                (std::uint64_t{1} << field.length) - 1;
+
+            if (field.length <= 8)
+                return table[value & 0xFFu];
+
+            return static_cast<std::uint8_t>(
+                (value * 255 + maximum / 2) / maximum
+            );
+        }
 
         bool init() {
 
@@ -179,6 +280,8 @@ private:
                 return false;
             }
 
+            buildLUTs();
+
             mappingSize_ = fixedInfo_.smem_len;
 
             framebuffer_ = mmap(
@@ -211,34 +314,7 @@ private:
             if (!framebuffer_ || bytesPerPixel_ == 0)
                 return false;
 
-            const uint32_t r = (color >> 16) & 0xFF;
-            const uint32_t g = (color >> 8) & 0xFF;
-            const uint32_t b = color & 0xFF;
-            const uint32_t a = (color >> 24) & 0xFF;
-
-            uint32_t pixel = 0;
-
-            auto setChannel = [&](const fb_bitfield& field, uint32_t value) {
-                if (field.length == 0)
-                    return;
-
-                const uint64_t mask =
-                    (uint64_t{1} << field.length) - 1;
-
-                pixel |= static_cast<uint32_t>(
-                    ((static_cast<uint64_t>(value) * mask + 127) / 255)
-                    << field.offset
-                );
-            };
-
-            setChannel(screenInfo_.red, r);
-            setChannel(screenInfo_.green, g);
-            setChannel(screenInfo_.blue, b);
-            setChannel(screenInfo_.transp, a);
-
-            if (screenInfo_.transp.length == 0) {
-                // Kein Alpha-Kanal vorhanden.
-            }
+            const uint32_t pixel = packColor(color);
 
             const size_t bytes = bytesPerPixel_;
 
@@ -283,6 +359,7 @@ private:
 
             width_ = 0;
             height_ = 0;
+            hasLastColor_ = false;
         }
 
 
@@ -332,43 +409,7 @@ private:
                 (static_cast<std::size_t>(x) + screenInfo_.xoffset)
                     * bytesPerPixel_;
 
-            const uint8_t channels[4] = {
-                static_cast<uint8_t>((color >> 16) & 0xFF),
-                static_cast<uint8_t>((color >> 8) & 0xFF),
-                static_cast<uint8_t>(color & 0xFF),
-                static_cast<uint8_t>((color >> 24) & 0xFF)
-            };
-
-            const fb_bitfield* fields[4] = {
-                &screenInfo_.red,
-                &screenInfo_.green,
-                &screenInfo_.blue,
-                &screenInfo_.transp
-            };
-
-            uint64_t pixel = 0;
-
-            for (std::size_t i = 0; i < 4; ++i) {
-
-                const unsigned int length =
-                    fields[i]->length;
-
-                if (length == 0)
-                    continue;
-
-                const uint64_t maximum =
-                    (uint64_t{1} << length) - 1;
-
-                const uint8_t channel =
-                    i == 3 && channels[i] == 0
-                        ? 0xFF
-                        : channels[i];
-
-                const uint64_t value =
-                    (static_cast<uint64_t>(channel) * maximum + 127) / 255;
-
-                pixel |= value << fields[i]->offset;
-            }
+            const uint32_t pixel = packColor(color);
 
             std::memcpy(
                 pixels + offset,
@@ -424,38 +465,21 @@ private:
                 bytesPerPixel_
             );
 
-            const fb_bitfield* fields[3] = {
-                &screenInfo_.red,
-                &screenInfo_.green,
-                &screenInfo_.blue
-            };
-
-            uint8_t channels[3] = {};
-
-            for (std::size_t i = 0; i < 3; ++i) {
-
-                const unsigned int length =
-                    fields[i]->length;
-
-                if (length == 0)
-                    continue;
-
-                const uint64_t maximum =
-                    (uint64_t{1} << length) - 1;
-
-                const uint64_t value =
-                    (pixel >> fields[i]->offset) & maximum;
-
-                channels[i] = static_cast<uint8_t>(
-                    (value * 255 + maximum / 2) / maximum
-                );
-            }
+            const uint8_t r = toChannel(
+                screenInfo_.red, pixel, redTo8_
+            );
+            const uint8_t g = toChannel(
+                screenInfo_.green, pixel, greenTo8_
+            );
+            const uint8_t b = toChannel(
+                screenInfo_.blue, pixel, blueTo8_
+            );
 
             color =
                 (uint32_t{255} << 24) |
-                (static_cast<uint32_t>(channels[0]) << 16) |
-                (static_cast<uint32_t>(channels[1]) << 8) |
-                static_cast<uint32_t>(channels[2]);
+                (static_cast<uint32_t>(r) << 16) |
+                (static_cast<uint32_t>(g) << 8) |
+                static_cast<uint32_t>(b);
 
             return true;
         }

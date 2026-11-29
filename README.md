@@ -6,7 +6,11 @@ a lightweight UI layer, and a data-driven animation system.
 It renders into an in-memory pixel buffer and presents that buffer either through
 **SDL2** (desktop window) or directly into a Linux **framebuffer** (`/dev/fb0`).
 Text is provided through **FreeType** and **Fontconfig**, including UTF-8, kerning,
-and coverage-based blending.
+and coverage-based blending. A header-only **shell** layer adds mixed PowerShell,
+Bash and C-style syntax, `&&`/`||` command chains, command history and real system
+commands on top of both targets. `Pixel::IO` decodes terminal bytes into logical
+input events and `Shell::ShellView` turns those events into edits and history
+recall; see [Shell](#shell).
 
 This README is written for developers who want to understand, extend, or debug
 the library — not just consume it.
@@ -42,11 +46,24 @@ the library — not just consume it.
 12. [Transforms and opacity](#transforms-and-opacity)
 13. [Render pipeline](#render-pipeline)
 14. [Framebuffer backend](#framebuffer-backend)
-15. [Performance notes](#performance-notes)
-16. [Extending the library](#extending-the-library)
-17. [Known limitations](#known-limitations)
-18. [Troubleshooting](#troubleshooting)
-19. [Project layout](#project-layout)
+15. [Shell](#shell)
+    - [Header-only main.cpp](#header-only-maincpp)
+    - [Entry points and lifecycle](#entry-points-and-lifecycle)
+    - [Help and system commands](#help-and-system-commands)
+    - [Mixed syntax](#mixed-syntax)
+    - [Command chains and short-circuiting](#command-chains-and-short-circuiting)
+    - [History and keys](#history-and-keys)
+    - [Input events from Pixel::IO](#input-events-from-pixelio)
+    - [UI::Button integration](#uibutton-integration)
+    - [Pixel::IO text layer](#pixelio-text-layer)
+    - [View and session API](#view-and-session-api)
+    - [Rendering model](#rendering-model)
+    - [Measured shell cost](#measured-shell-cost)
+16. [Performance and system internals](#performance-and-system-internals)
+17. [Extending the library](#extending-the-library)
+18. [Known limitations](#known-limitations)
+19. [Troubleshooting](#troubleshooting)
+20. [Project layout](#project-layout)
 
 ---
 
@@ -93,15 +110,22 @@ You will see `dynamically linked` plus shared libraries such as `libSDL2-2.0`,
 
 The VS Code workspace provides three tasks:
 
-- `CMake: Configure` — runs `cmake -S . -B build`
-- `CMake: Build` — configures first, then builds the `Pixel` target
+- `CMake: Configure` — runs `sh cmake-configure.sh`. That script clears the
+  build directory with `--fresh`, selects Ninja if available (otherwise
+  `make`), passes the detected program as `CMAKE_MAKE_PROGRAM`, and enables
+  `PIXEL_BUILD_BENCHMARKS`. This avoids the
+  `no such file or directory: /usr/bin/gmake` failure when the environment has
+  no `gmake` symlink, without fragile nested shell quoting in `tasks.json`.
+- `CMake: Build` — configures first, then builds all targets
 - `C/C++: g++ build active file` — a generated VS Code task; **do not use it for
   project sources**. It has no `-std=c++20`, no `-Iinclude -Isrc` and no
   SDL2/FreeType/Fontconfig flags, so it cannot compile any file of this repo.
 
-If no build type is selected, `CMakeLists.txt` defaults to `Release`. The
-per-pixel transform path is roughly eight times slower without optimisation;
-pass `-DCMAKE_BUILD_TYPE=Debug` explicitly if you need debug symbols.
+If no build type is selected, `CMakeLists.txt` defaults to `Release`. Measured
+against the same machine, `-O0` makes the 45°/1.5× transform **6.54×** slower
+and the smooth filled circle **6.24×** slower; see
+[Unoptimised build](#unoptimised-build). Pass `-DCMAKE_BUILD_TYPE=Debug`
+explicitly if you need debug symbols.
 
 Because the project is header-only, a direct dynamic compile also works:
 
@@ -112,9 +136,47 @@ g++ -O3 -std=c++20 example/main.cpp \
     -o Pixel
 ```
 
-The executable target contains a single translation unit (`example/main.cpp`).
-See [Known limitations](#known-limitations) before splitting it into several `.cpp`
-files.
+`benchmark/bench.hpp` includes `<color.hpp>` explicitly. Older GCC versions
+happened to get `Color::RGBA_BLACK` transitively; GCC 16.2.0 (the compiler in
+the VS Code Flatpak toolchain) does not, so the include is required. The same
+`-Iinclude` path that makes `pixel.hpp` work makes `<color.hpp>` work; see
+[Troubleshooting](#troubleshooting).
+
+CMake builds one single-translation-unit executable: `Pixel` from
+`example/main.cpp` (the animation demo). The shell needs **no `shell.cpp`**:
+include `pixel.hpp` in your own `main.cpp` and call the entry point directly.
+
+```cpp
+#include <pixel.hpp>
+
+int main() {
+    return Pixel::Shell::sh() ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+```
+
+Use `Pixel::Shell::_sh()` instead when you always want the framebuffer/TTY
+entry point. See [Known limitations](#known-limitations) before splitting
+the library into several `.cpp` files.
+
+The reproducible benchmarks from
+[Performance and system internals](#performance-and-system-internals) are
+optional CMake targets:
+
+```bash
+sh cmake-configure.sh
+cmake --build build -j
+./build/pixel_primitives_bench
+./build/pixel_text_bench
+./build/pixel_window_bench
+./build/pixel_frame_bench
+./build/pixel_window_regression
+./build/pixel_shell_bench
+./build/pixel_shell_test
+```
+
+They use the same default `Release` flags as `Pixel`. `cmake-configure.sh`
+chooses Ninja or make and passes `--fresh`; with CMake older than 3.24, delete
+`build/` first.
 
 > **CMake details.** `project(Pixel)` does not restrict languages, so CMake also
 > enables C. Fontconfig include directories are passed, but
@@ -182,6 +244,7 @@ Key design decisions:
 | `src/obj/text.hpp` | `OBJ::Text`, `FontPreset` presets, FreeType runtime, Fontconfig fallback | `obj2.hpp` |
 | `src/IO/screen.hpp` | `_Screen::Screen_`, framebuffer mmap backend | `help.hpp` |
 | `src/IO/render.hpp` | `Pixel::IO` object list and `render()` (see note below) | `screen.hpp`, `text.hpp` |
+| `src/IO/text.hpp` | `Pixel::IO` text I/O: lines, quoting, raw stdin, scroll helpers, `TextInput` / `TextOutput`, TTY render | `<termios.h>`, `<unistd.h>` |
 | `src/UI/window.hpp` | `Animatable`, `Drawable`, `Window` | SDL2, `help.hpp` |
 | `src/UI/button.hpp` | `UI::Button` | `window.hpp`, `text.hpp`, `lifetime.hpp`, `transform.hpp` |
 | `src/UI/frame.hpp` | `UI::Frame` | `button.hpp`, `obj.hpp`, `text.hpp`, `lifetime.hpp`, `transform.hpp` |
@@ -272,10 +335,11 @@ A fuller example covering all three animation targets is in `example/main.cpp`.
 | Namespace | Contents |
 |---|---|
 | `Pixel` | `Screen`, `Shape`, `Rotation`, `Scale`, `Transform`, `TransformedTarget`, `LifetimeToken` |
-| `Pixel::UI` | `Window`, `Drawable`, `Animatable`, `Frame`, `Button`, `Animation`, `Run` |
+| `Pixel::UI` | `Window`, `Drawable`, `Animatable`, `Frame`, `Button`, `Animation`, `Run`, `ShellView` alias |
 | `Pixel::OBJ` | `Shape`, `Object`, `Text`, `ShapeType`, `rectangle()`, `line()`, `circle()`, `rounded()`, `draw()` |
 | `Pixel::OBJ::Help` | `objects`, `render()`, `fillPolygon()` — a second, working object queue |
-| `Pixel::IO` | `objects`, `addPixel()`, `render()`, `clear()` |
+| `Pixel::IO` | `objects`, `addPixel()`, `render()`, `clear()`, `RawTerminal`, `readByte()`, `readLine()`, `KeyCode`, `InputEvent`, `InputDecoder`, `readInput()`, `TextInput`, `TextOutput`, `splitLines()`, `joinLines()`, `quoteArgument()`, scroll helpers, TTY render — I/O only |
+| `Pixel::Shell` | `Session`, `Value`, `sh()`, `_sh()`, `shellScreen()`, `Help`, `ShellView`, `ShellPalette`, theme/blink helpers; alias `Pixel::shell` |
 | `_Screen` | `Screen_`, framebuffer `Init` |
 | `Color` | `RGB_*` and `RGBA_*` constants |
 
@@ -329,7 +393,8 @@ void render();
 
 `update()` performs, in order:
 
-1. `SDL_PollEvent()` — handles `SDL_QUIT`, mouse motion and left button state.
+1. `SDL_PollEvent()` — handles `SDL_QUIT`, mouse motion and left button state;
+   every polled event is also offered to `Drawable::onEvent()`.
 2. `Drawable::update(*this)` for every registered drawable.
 3. `Animatable::update()` for every animation.
 4. Removes animations for which `finished()` returns `true`.
@@ -351,18 +416,20 @@ bool setPixel(unsigned int x, unsigned int y, std::uint32_t color);
 bool getPixel(unsigned int x, unsigned int y, std::uint32_t& color) const;
 void clear();
 
-bool addObject(Drawable* object);  // deduplicates by pointer
+bool addObject(Drawable* object);    // deduplicates by pointer
+bool removeObject(Drawable* object); // unregisters by pointer
 ```
 
 `setPixel()` treats out-of-bounds coordinates as a successful no-op;
 `getPixel()` returns `false` for out-of-bounds coordinates. Both require
 `initialized == true`, i.e. `init()` must have succeeded first.
 
-`addObject()` only registers a `Drawable*`; there is intentionally no
-`removeObject()` yet. A `Frame` or `Button` destroyed before its `Window`
-leaves a dangling pointer behind, and the next `update()`/`render()` calls
-into freed memory. Keep every registered drawable alive for at least as long
-as the window.
+`addObject()` and `removeObject()` only manage a `Drawable*`; ownership stays
+with the caller. A `Frame` or `Button` destroyed before its `Window` still
+leaves a dangling pointer behind, and the next `update()`/`render()` calls into
+freed memory. Unregister it first or keep every registered drawable alive for
+at least as long as the window. `removeObject()` returns `false` when the
+pointer was not registered.
 
 ### Input state
 
@@ -397,9 +464,13 @@ and transfers ownership.
 struct Drawable {
     virtual void draw(Window& window) = 0;
     virtual void update(Window&) {}
+    virtual void onEvent(const SDL_Event&) {}
     virtual ~Drawable() = default;
 };
 ```
+
+`onEvent()` is optional and defaults to a no-op, so existing drawables are
+unaffected. `Pixel::Shell::ShellView` uses it for SDL text input and key presses.
 
 ### Frame
 
@@ -1127,22 +1198,42 @@ Pixel::OBJ::draw(window, shape, Pixel::OBJ::ShapeType::rectangle);
 
 ## Render pipeline
 
-`Window::render()` clears the software buffer, then every registered
-`Drawable::draw()` writes into it. Drawing primitives write through
-`Target::setPixel()`, so the same code works with `Window` and `_Screen::Screen_`.
+`Window::render()` runs in this order:
+
+1. `clear()` erases the rectangle covered by the **previous** frame and pushes
+   it into `uploads_`.
+2. Every registered `Drawable::draw()` writes into the buffer. `setPixel()`
+   records the new pixels in `drawn_` and `newUpload_` only when the colour
+   actually changes.
+3. `newUpload_` is pushed into `uploads_` as its own rectangle.
+4. One `SDL_UpdateTexture()` call is issued per rectangle in `uploads_`, then
+   the texture is copied to the renderer and presented. `uploads_` and
+   `newUpload_` are cleared; `drawn_` survives until the next `clear()`.
+
+The erased old area and the newly drawn area are kept as **separate**
+rectangles. The space between two positions of a moving object is therefore
+never uploaded. The first frame and every `bgColor` change use one full-frame
+rectangle because the texture contents are unknown at that point. Writing
+directly to the public `Window::pixels` vector bypasses this tracking and will
+not produce an upload.
 
 ```
+clear(drawn_) → uploads_ += old rect; drawn_.reset()
 Drawable::draw(Window&)
    ├─ [Transform active?] → TransformedTarget<Window>
    │                          └─ maps pixels + composites opacity
    ├─ OBJ::rectangle()   → setPixel()
    ├─ OBJ::circle()      → setPixel() / blendPixel()
    ├─ OBJ::rounded()     → fillPolygon() + line()
-   └─ Text::draw()       → FreeType bitmap → blendPixel()
+   └─ Text::draw()       → cached FreeType mask → blendPixel()
+uploads_ += newUpload_
+SDL_UpdateTexture() once per rect → SDL_RenderCopy() → SDL_RenderPresent()
 ```
 
-After all drawables have run, the buffer is uploaded with
-`SDL_UpdateTexture(texture, nullptr, pixels.data(), width * 4)` and presented.
+Drawing primitives write through `Target::setPixel()`, so the same code works
+with `Window` and `_Screen::Screen_`. The example loop paces this work to
+60 frames/s with `SDL_GetTicks()`/`SDL_Delay()`; VSync is deliberately not
+requested because its behaviour is driver-dependent.
 
 ---
 
@@ -1185,30 +1276,760 @@ unconditionally, so this backend is Linux-specific.
 
 ---
 
-## Performance notes
+## Shell
 
-- `Window::clear()` is `O(width * height)` per frame.
-- `OBJ::circle()` with `smooth = true` performs multi-sample coverage and is
-  the most expensive primitive here. Consider `smooth = false` for large
-  circles.
-- Circle deformation is `O(360²)` per circle draw because of the neighbor
-  influence loop. Reduce `circleInfluence` or avoid changing radii every frame.
-- `OBJ::rounded()` generates `bodyCorner.size() * 13` polygon vertices before
-  scanline filling.
-- Animation updates are cheap: one `steady_clock` read and a few interpolations
-  per property; finished animations are removed in the same frame.
-- `Text` caches a single `FT_Library` per process. `FT_Set_Pixel_Sizes()` is
-  only called when the effective pixel size actually changes; `draw()`,
-  `getWidth()` and `getVerticalMetrics()` reuse the applied size. Direct
-  assignment to `Text::size` is detected on the next call.
-- An active transform adds a `TransformedTarget` pass: primitives render into
-  a full-size source-space buffer, and `flush()` visits each destination pixel
-  inside the transformed footprint once, bilinearly samples four source texels
-  and composites them. The inner loop is integer-only, so the per-draw cost is
-  roughly proportional to the transformed footprint, not to the whole frame;
-  the buffer acquisition is per draw call. Build with `-O3` (the default for
-  CMake `Release` builds); an unoptimised build is about eight times slower.
-  Still avoid transforming very large smooth circles every frame.
+`shell/` is a header-only interactive shell subsystem. It runs **real system
+commands** through `/bin/sh -c`, translates common PowerShell cmdlets to POSIX
+tools, and keeps C-style variables, expressions and `if () {}` blocks on top.
+There is no `shell.cpp` and no `PixelShell` target: include `pixel.hpp` in your
+own `main.cpp` and call `Pixel::Shell::sh()` or `Pixel::Shell::_sh()`.
+
+Commands are not sandboxed. They can read, write and delete real files, and
+redirection, globs and command substitution are handled by the real shell. Read
+`help security` before running untrusted input.
+
+The presentation is structured: `PIXEL SHELL` stays at the top left, only the
+`settings` button sits at the top right, and the current `pwd` stays in the
+prompt at the bottom left. There is no top-right `pwd` and no sun indicator.
+Output lines are colour-coded, the prompt stays pinned at the bottom, and the `_` cursor blinks
+through `Pixel::Animation`. The `settings` button opens an in-buffer overlay
+with theme, font-size and blink-speed options; no second SDL window or platform
+widget is created. Scrollback is handled by `Pixel::IO` and works with the
+mouse wheel, PageUp/PageDown, Home and End.
+
+### Header-only main.cpp
+
+Desktop or framebuffer, chosen automatically from `DISPLAY` /
+`WAYLAND_DISPLAY`:
+
+```cpp
+#include <pixel.hpp>
+
+int main() {
+    return Pixel::Shell::sh() ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+```
+
+Always use the framebuffer/TTY entry point:
+
+```cpp
+#include <pixel.hpp>
+
+int main() {
+    return Pixel::Shell::_sh() ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+```
+
+Both calls own their complete input/render loop and return only after `exit`,
+EOF, Ctrl-C or window close. Do not wrap them in another `while` loop.
+
+### Entry points and lifecycle
+
+```cpp
+Pixel::UI::Window window(800, 500);
+Pixel::Shell::sh(window);          // desktop shell, owns the SDL loop
+```
+
+```cpp
+Pixel::Screen screen;
+Pixel::Shell::_sh(screen);         // framebuffer/TTY shell
+Pixel::shell::_sh(screen);         // lowercase alias, same function
+Pixel::Shell::_sh();               // no-argument framebuffer/TTY shell
+```
+
+| Function | Target | Return | Owns the loop? |
+|---|---|---|---|
+| `Pixel::Shell::sh(window)` | SDL `Window` | `true` when the shell session ended normally | Yes |
+| `Pixel::Shell::_sh(screen)` / `Pixel::shell::_sh(screen)` | framebuffer `Screen_` | `false` only if `screen.init()` fails | Yes |
+| `Pixel::Shell::_sh()` / `Pixel::shell::_sh()` | singleton `Screen_` | same as above | Yes |
+| `Pixel::Shell::sh()` | auto | desktop when a display exists, otherwise `_sh()` | Yes |
+| `Pixel::Shell::shellScreen()` | singleton `Screen_` | reference | No |
+
+`sh(window)` starts SDL text input, registers a `Pixel::Shell::ShellView` as a
+`Drawable`, runs `window.update()` / `window.render()` at 60 fps with
+`SDL_Delay()`, and removes the view on exit. The no-argument `sh()` creates its
+own **900×490** window. `_sh(screen)` initialises the framebuffer, enables raw
+stdin when stdin is a TTY, renders into `screen`, and restores the terminal on
+return.
+
+For a custom frame loop, keep the pieces separate:
+
+```cpp
+Pixel::UI::Window window(800, 500);
+if (!window.create())
+    return EXIT_FAILURE;
+
+Pixel::Shell::Session session;
+Pixel::Shell::ShellView view(session);
+
+window.addObject(&view);   // SDL events become Pixel::IO::InputEvents in onEvent()
+view.startInput();         // safe: no-op until SDL video is initialised
+
+while (window.running && !session.done) {
+    window.update();
+    window.render();
+    SDL_Delay(16);
+}
+
+view.stopInput();
+window.removeObject(&view);
+```
+
+`ShellView` must outlive its registration in `window.objects`. Skipping
+`window.addObject(&view)` is the main reason keys, Up/Down history and button
+clicks appear to be missing in an embedded loop: `Window::update()` is the only
+place that forwards `SDL_PollEvent()` events to `Drawable::onEvent()`. Inside
+`ShellView::onEvent()`, SDL keys are converted to `Pixel::IO::InputEvent` and
+handled by `ShellView::onInput()` — the same method the TTY decoder calls.
+`startInput()` and `stopInput()` are no-ops when `SDL_Init(SDL_INIT_VIDEO)` has
+not been called, so they are safe in script/TTY code. `Window::update()` calls
+`ShellView::update()`, which advances the `Pixel::UI::Animation` cursor and all
+`Pixel::UI::Button` hover/click states; the TTY entry point calls
+`ShellView::tick()` for the cursor.
+
+While scrolled up, new output does not move the viewport; submitting a command
+from the newest position keeps it pinned to the bottom. The session `pwd` is in
+the bottom-left prompt only; there is no `pwd` in the header.
+
+### Help and system commands
+
+The help system lives in its own `shell/help.hpp` and is available inside the
+shell:
+
+```text
+help                 index of all topics
+help all             complete manual
+help security        sandbox warning and safe usage
+help commands        every builtin and alias
+help powershell      cmdlet / parameter translations
+help search process  search all topics
+help Get-ChildItem   jump to the topic for one command
+```
+
+Inside the shell: mouse wheel or PageUp/PageDown scrolls the `Pixel::IO`
+scrollback, Home/End jumps to the oldest/newest lines, Up/Down recalls command
+history, Ctrl-S toggles the settings overlay, and Ctrl-C exits. `help syntax`
+documents chains, `help ui` documents the embedded view, and `help io` lists the
+scroll helpers.
+
+Topics: `start`, `syntax`, `bash`, `powershell`, `files`, `text`, `processes`,
+`system`, `network`, `git`, `scripts`, `io`, `ui`, `security`, `examples`,
+`commands`, `troubleshooting`.
+
+Non-builtin commands are executed as `/bin/sh -c '<command source>'` with the
+session working directory and exported variables. Real commands therefore work
+as expected:
+
+```text
+pwd
+ls -la | grep src
+echo "hello world" > greeting.txt
+cat greeting.txt | grep -i world
+find . -name '*.cpp' | xargs wc -l
+ps -ef | head -n 20
+curl -I https://example.com
+```
+
+Builtins: `echo` / `Write-Output` / `Write-Host`, `cd` / `Set-Location`, `pwd`
+/ `Get-Location`, `clear` / `cls` / `Clear-Host`, `help` / `Get-Help` / `man`,
+`set`, `exit` / `quit`, and the boolean helpers `true` / `false`. `cd` only
+changes `Session::workingDirectory`; the embedding process keeps its own
+directory, while every child is started with `chdir()`. `true` and `false`
+return their status without spawning a process, which makes chains such as
+`false || help` deterministic and cheap.
+
+PowerShell aliases are translated to real POSIX tools:
+
+| PowerShell | POSIX |
+|---|---|
+| `Get-ChildItem`, `dir` | `ls -la` |
+| `Get-Content`, `type` | `cat`, `tail -n`, `head -n` |
+| `New-Item` | `mkdir -p` or `touch` |
+| `Remove-Item` | `rm -r` |
+| `Copy-Item`, `Move-Item` | `cp -r`, `mv` |
+| `Get-Process` | `ps -eo pid,comm,pcpu` |
+| `Stop-Process` | `kill`, `pkill` |
+| `Select-String` | `grep -i` |
+| `Sort-Object`, `Measure-Object` | `sort`, `wc` |
+| `Get-Date`, `Get-Command` | `date`, `command -v` |
+| `Test-Path` | `test -e` plus `True` / `False` output |
+
+Parameters such as `-Path`, `-Name`, `-Pattern`, `-ItemType`, `-Id`, `-First`,
+`-Last`, `-Tail`, `-Head`, `-Destination`, `-Force`, `-Recurse` and
+`-CaseSensitive` are translated where meaningful. PowerShell object pipelines
+and scriptblocks are not interpreted; `Where-Object` maps to text `grep`.
+
+Security model: `/bin/sh -c`, no sandbox, no allow list. stderr is merged into
+stdout so errors appear in the scrollback. Only run trusted input.
+
+### Mixed syntax
+
+| File | Responsibility |
+|---|---|
+| `shell_lexer.hpp` | tokens, strings, word-start comments, PowerShell names, operators, source offsets; `&&` and `||` are single operators |
+| `shell_parser.hpp` | `Word` offsets / quoted flags, assignments, pipelines, `if () {}`, `else`, multi-line blocks, and `&&`/`||` chain statements |
+| `shell_interpreter.hpp` | values, expressions, builtins, short-circuit chain execution, `/bin/sh -c` execution, aliases, environment, history |
+| `help.hpp` | topic help, command reference and full-text search |
+| `shell_view.hpp` | `Pixel::Shell::ShellView` with pooled `OBJ::Text` lines, scroll offset, themed chrome, `InputEvent`/SDL bridge, settings button and `Pixel::Animation` cursor |
+| `shell.hpp` | `sh()` / `_sh()` entry points, TTY helpers and the `Pixel::shell` alias |
+
+Examples that work today:
+
+```text
+ls -la | grep src
+Get-Process | grep -i pixel
+$speed = 60
+if ($speed >= 60 && $speed < 120) { echo "fast" } else { echo "slow" }
+$total = (2 + 3) * 4
+set name=Pixel
+echo $name
+cls && help
+false || help
+false && echo BAD || echo GOOD
+echo ready > status.txt
+cat missing.txt 2>&1
+help all
+exit
+```
+
+Variables are case sensitive; a leading `$` is stripped for storage and Pixel
+variables are exported to child commands. Expression operators are `+ - * /`,
+`== != < <= > >=`, `&& || !` and parentheses. Redirection (`>`, `>>`, `<`),
+command substitution (`$(...)`, backticks), `;` and globs stay in the original
+command source and are handled by `/bin/sh`. A failed command adds
+`error: command exited with status N` instead of ending the session; that
+status drives `&&` and `||`. See the next section for chain grammar and
+short-circuit rules.
+
+### Command chains and short-circuiting
+
+`&&` and `||` are **not** delegated to `/bin/sh` any more. The lexer emits them
+as single `Symbol` tokens, and the parser builds a `Statement::Kind::Chain` AST
+node. This matters because builtins, assignments and `if` blocks can be chained
+just like real commands.
+
+```text
+orChain       := andChain ( '||' andChain )*
+andChain      := primary ( '&&' primary )*
+primary       := assignment | ifBlock | pipeline
+```
+
+`&&` binds tighter than `||`; both are left-associative. Execution uses the
+`success` flag of `ExecutionResult`:
+
+| Chain | Right side runs when |
+|---|---|
+| `left && right` | `left.success == true` |
+| `left || right` | `left.success == false` |
+
+Examples:
+
+```text
+cls && help                   help runs after cls succeeded
+false || help                 help runs because false failed
+false && echo BAD || echo GOOD   GOOD runs, BAD does not
+echo one && echo two          both builtins run in one submission
+help && cls                   help output is cleared by cls
+```
+
+The last case is handled by `ExecutionResult::clearOutput`: `cls` clears both
+the already printed scrollback and output that earlier chain links queued in
+the same submission. `exit` also stops a chain immediately.
+
+The parser treats top-level chain operators as statement separators. Inside
+parentheses they remain boolean expression operators:
+
+```text
+$a = ($b && $c)     boolean expression stored in $a
+$a = 1 && echo ok   assignment, then a chain to echo
+if ($a) { echo yes } && echo done   if block, then a chain
+```
+
+Because `&&` / `||` are parsed before a command is handed to `/bin/sh`, a
+command such as `echo ready > status.txt && cat status.txt` becomes two command
+sources: `echo ready > status.txt` and `cat status.txt`. Quoted text keeps its
+literal operators: `echo "a && b"` prints `a && b`.
+
+`true` and `false` are builtins with no output, so they can be used as cheap,
+deterministic chain operands. A real failing command still contributes its
+`error: command exited with status N` line to the scrollback.
+
+### History and keys
+
+Every non-empty submitted line is appended to `Session::history` and
+`historyPosition` is set to its end. `Session::historyBack()` and
+`Session::historyForward()` move that cursor and replace `Session::input`;
+forward past the newest entry clears the input line.
+
+| Input | Action |
+|---|---|
+| `Up` / `Down` | walk history from newest to oldest and back; the recalled line replaces `Session::input` |
+| `Esc` | clear the current input line |
+| `Ctrl-C`, `Ctrl-D` | end the session (`Ctrl-D` only with empty input) |
+| mouse wheel, PageUp/PageDown, Home/End | scrollback, not history |
+| `Ctrl-S` | toggle settings; numbers `1`–`9`, `0` select settings options |
+
+`ShellView::onEvent()` accepts both the logical keysym (`SDLK_UP`,
+`SDLK_DOWN`) and the physical scancode (`SDL_SCANCODE_UP`,
+`SDL_SCANCODE_DOWN`). The scancode fallback keeps Up/Down working even when a
+keyboard layout produces an unexpected `keysym`. SDL keys are converted into
+`Pixel::IO::InputEvent` values and then sent to `ShellView::onInput()`.
+
+In the TTY/framebuffer backend, `Pixel::IO::InputDecoder` recognises the raw
+terminal sequences `ESC [ A` / `ESC O A` and `ESC [ B` / `ESC O B` and reports
+`KeyCode::Up` / `KeyCode::Down`. `_sh()` passes those events to the same
+`ShellView::onInput()` method. Both paths call `Session::historyBack()` /
+`historyForward()`, which assign the recalled command directly to
+`Session::input`. It is therefore visible in the prompt line immediately, and
+pressing Enter submits that exact text. There are no clickable history buttons
+any more — history is keyboard-only.
+
+For embedded views, `window.addObject(&view)` is mandatory. Without it
+`Window::update()` never calls `ShellView::onEvent()`, so typing, history keys
+and every click are silently lost. A full custom loop is shown in
+[Entry points and lifecycle](#entry-points-and-lifecycle).
+
+### Input events from Pixel::IO
+
+`src/IO/text.hpp` is now the single place where terminal bytes become logical
+key events. `Pixel::IO` has no dependency on `Shell`, `ShellView` or
+`Session::input`; it only produces an `InputEvent`. `Shell` receives that event
+and decides what it means. This split is intentional: the same decoder can be
+tested without a terminal and the same event handler can be called from SDL and
+from a raw framebuffer TTY.
+
+The public types are:
+
+| Type / function | Meaning |
+|---|---|
+| `enum class Pixel::IO::KeyCode` | `Text`, `Up`, `Down`, `Left`, `Right`, `PageUp`, `PageDown`, `Home`, `End`, `Enter`, `Backspace`, `Escape`, `CtrlC`, `CtrlD`, `CtrlS`, `Unknown`, `None` |
+| `struct Pixel::IO::InputEvent` | `key`, `text` (UTF-8 text for `Text`), `eof`, and the first raw byte in `raw` |
+| `makeKeyEvent(key)` / `makeTextEvent(text)` / `makeEofEvent()` | small factories used by decoders and front ends |
+| `InputDecoder` | stateful decoder; `next()` consumes one logical key event |
+| `readInput()` | decode from real stdin with the default `InputDecoder` |
+| `readInput(reader, ready)` / `readInput(reader)` | decode from an injected byte source, used by tests |
+
+Recognised byte sequences:
+
+| Bytes | `KeyCode` |
+|---|---|
+| `ESC [ A`, `ESC O A` | `Up` |
+| `ESC [ B`, `ESC O B` | `Down` |
+| `ESC [ C`, `ESC O C` | `Right` |
+| `ESC [ D`, `ESC O D` | `Left` |
+| `ESC [ 5 ~`, `ESC O 5 ~` | `PageUp` |
+| `ESC [ 6 ~`, `ESC O 6 ~` | `PageDown` |
+| `ESC [ H`, `ESC [ 1 ~`, `ESC [ 7 ~` | `Home` |
+| `ESC [ F`, `ESC [ 4 ~`, `ESC [ 8 ~` | `End` |
+| `CR` or `LF` | `Enter` |
+| `BS` (`0x08`) or `DEL` (`0x7F`) | `Backspace` |
+| `0x03`, `0x04`, `0x13` | `CtrlC`, `CtrlD`, `CtrlS` |
+| a lone `ESC` | `Escape` |
+| printable ASCII or a complete UTF-8 sequence | `Text` |
+| read returning less than zero | `eof = true` |
+
+`ESC` sequences are not guaranteed to arrive in one `read()`. After the first
+`ESC`, `InputDecoder` uses `poll()` with a short timeout before deciding that it
+was a lone Escape key. The timeout also prevents a half-finished UTF-8 sequence
+from blocking the shell forever. `RawTerminal` still owns raw-mode setup and
+restores the terminal when the shell exits.
+
+A test can inject bytes without opening a pseudo-terminal:
+
+```cpp
+std::size_t position = 0;
+const std::string bytes = "\x1b[A"; // ESC [ A
+
+Pixel::IO::InputDecoder decoder(
+    [&]() -> int {
+        return position < bytes.size()
+            ? static_cast<unsigned char>(bytes[position++])
+            : -1;
+    },
+    [&]() { return position < bytes.size(); }
+);
+
+const Pixel::IO::InputEvent event = decoder.next();
+// event.key == Pixel::IO::KeyCode::Up
+```
+
+The shell side of the bridge is one method:
+
+```cpp
+void Pixel::Shell::ShellView::onInput(const Pixel::IO::InputEvent& event);
+```
+
+`Up` and `Down` call `historyBack()` / `historyForward()`, which in turn call
+`Session::historyBack()` / `Session::historyForward()` and write the recalled
+command into `Session::input`. `Text` calls `insertText()`, `Enter` calls
+`submitLine()`, and the remaining keys update scrollback, the input line or the
+session flags. `Window::update()` converts SDL keyboard/text events into the
+same `InputEvent` type before calling `onInput()`, so there is only one history
+implementation to debug.
+
+### UI::Button integration
+
+All shell controls are real `Pixel::UI::Button` objects. The shell does not
+draw its own buttons and does not use SDL widgets. In `ensureButtons()` each
+control gets:
+
+- `rounded`, `smooth` and a small `cornerRadius`;
+- `text.center = true`, JetBrainsMono and the active shell font size;
+- `style.color`, `style.hoverColor` and `style.pressedColor` from the palette;
+- an `action.onClick` lambda that calls `applyButton(id)`.
+
+| Button | Visible | Action |
+|---|---|---|
+| `settings` | main view | opens the settings overlay |
+| `x` | settings | closes the overlay |
+| `Dark`, `Sunny`, `Ocean` | settings | selects a palette |
+| `14`, `16`, `18`, `20` | settings | changes the font size |
+| `Slow`, `Norm`, `Fast` | settings | changes the cursor blink duration |
+
+`ShellView::update(Window&)` lays out the buttons and forwards the frame's
+mouse state to each `UI::Button::update()`, so hover, pressed state and clicks
+come from the UI layer. `drawButtons()` calls `Button::draw()` for a
+`UI::Window` and `drawImpl(target)` for framebuffer/buffer targets. A fully
+transparent `UI::Button` (`opacity = 0.0f`) covers the screen while settings are
+open and closes the overlay when the click lands outside the panel. That is the
+same Frame + transparent Button pattern used by the clickable `GOOD DAY` text
+in `example/main.cpp`.
+
+### Pixel::IO text layer
+
+`src/IO/text.hpp` contains the shell's text input/output layer in namespace
+`Pixel::IO`:
+
+| API | Meaning |
+|---|---|
+| `lower`, `upper`, `trim`, `containsIgnoreCase` | small string helpers |
+| `splitLines`, `joinLines` | process output ↔ scrollback lines |
+| `quoteArgument` | POSIX single-quote escaping for translated arguments |
+| `hasShellMetacharacters` | detects `> < & ;`, globs and `$( )` |
+| `appendLine`, `visibleLines`, `printLines` | bounded scrollback helpers |
+| `scrollLimit`, `clampScrollOffset` | compute and clamp the maximum scroll offset |
+| `scrollBack`, `scrollForward`, `scrollToBottom`, `scrollToTop` | move a `std::size_t` offset through scrollback |
+| `visibleLines(deque, count, offset)` | return the scrolled slice of a deque |
+| `RawTerminal`, `readByte`, `readLine` | terminal input; raw mode restored by RAII |
+| `KeyCode`, `InputEvent`, `makeKeyEvent`, `makeTextEvent`, `makeEofEvent` | logical keys/events produced by the input decoder |
+| `InputDecoder`, `readInput`, `stdinByteReady` | byte-to-event decoding, optional injection, `poll()`-based sequence timeout |
+| `TextInput`, `TextOutput` | editable line + history and bounded output deque with scroll offset |
+| `IgnoreSigPipe` | temporary `SIGPIPE` suppression during child writes |
+| `renderTTY(screen, view, background)` | clears and draws a framebuffer target |
+
+`Pixel::IO` deliberately contains no shell UI or shell presentation types. It
+is the shared I/O layer used by `OBJ`, `UI`, `Pixel` and `Shell`. The shell owns
+its view, palette and drawing helpers in `shell/shell_view.hpp` and consumes
+`Pixel::IO` for text/scrollback/terminal input events, `Pixel::UI` for
+`Drawable` and `Animation`, and `OBJ` for `Text`/`Shape`. `Pixel::UI::ShellView`
+is only a UI-facing alias of `Pixel::Shell::ShellView`.
+
+### View and session API
+
+`Session` is renderer-independent and can be used in tests or scripts:
+
+| Member | Meaning |
+|---|---|
+| `submit(line, echo = true)` | tokenises, parses and executes one physical line; returns `Executed`, `NeedMore` or `Done` |
+| `print(line)` / `error(message)` | appends a line / an `error: ...` line to the 200-line scrollback |
+| `variables` | `std::unordered_map<std::string, Value>`; assignment strips a leading `$` |
+| `input`, `pending` | current editable line and accumulated multi-line source |
+| `continuing`, `done` | block awaiting `}` and session-exit flag |
+| `workingDirectory`, `previousDirectory` | session directory used by `cd` and every spawned child |
+| `output`, `visibleLines(n)` | bounded deque and its last `n` entries |
+| `history`, `historyPosition`, `historyBack()`, `historyForward()` | command history, cursor and Up/Down recall into `input` |
+
+`Pixel::Shell::ShellView` is the rendering-dependent piece:
+
+| Member | Meaning |
+|---|---|
+| `ShellView(session, margin = 12)` | binds a view to external session state |
+| `draw(window)` / `drawTo(target)` | draws scrollback and prompt into any target with `initialized`, `width`, `height`, `getPixel()` and `setPixel()` |
+| `onEvent(const SDL_Event&)` | handles mouse/wheel, converts SDL text/key events to `Pixel::IO::InputEvent` and calls `onInput()`; Up/Down work by keysym **or** scancode |
+| `onInput(const Pixel::IO::InputEvent&)` | single keyboard handler for SDL and TTY; writes history recalls into `Session::input` |
+| `startInput()` / `stopInput()` | SDL text-input lifecycle; no-op without SDL video |
+| `insertText()`, `backspace()`, `submitLine()` | programmatic equivalents of typing |
+| `historyBack()`, `historyForward()` | programmatic history recall used by `onInput()` for Up/Down |
+| `scrollOffset()`, `atBottom()` | current `Pixel::IO` scroll position |
+| `scrollBack()`, `scrollForward()`, `scrollPageUp()`, `scrollPageDown()` | move through the 200-line scrollback |
+| `scrollToTop()`, `scrollToBottom()` | jump to oldest/newest visible lines |
+| `update(window)` / `tick()` | advance the cursor; `update()` also lays out and updates every `UI::Button` |
+| `currentPath()`, `cursorColor()` | visible `pwd` and animated cursor colour |
+| `toggleSettings()`, `settingsVisible()` | control the in-buffer settings overlay |
+| `setFontSize()`, `setBlinkDuration()`, `palette()` | change presentation settings programmatically |
+| `session()` | access to the bound `Session` |
+
+Expression results use `Pixel::Shell::Value` with type `String`, `Number` or
+`Boolean`, created with `stringValue()`, `numberValue()` or `booleanValue()` and
+convertible through `str()` / `truthy()`. `SubmitResult` has exactly the values
+`Executed`, `NeedMore` and `Done`.
+
+### Rendering model
+
+All shell state lives in `Session`, so the language can be used without a
+renderer. `ShellView` converts a scrolled `Pixel::IO::visibleLines()` slice plus
+the fixed prompt into `OBJ::Text` objects. Those objects are pooled because each
+`OBJ::Text` owns a FreeType face and glyph/kerning caches; rebuilding them per
+line would dominate the frame.
+
+The frame is laid out in three bands: a coloured header keeps `PIXEL SHELL` on
+the left and only the `settings` button on the right, a scrollable output
+viewport has a left accent and colour-coded lines, and a prompt bar keeps the
+`pwd` on the left plus the `_` cursor and input next to it. There is no top-right
+`pwd` and no sun indicator. `Pixel::Animation` is an alias of
+`Pixel::UI::Animation`. Header, dividers and prompt bar use
+`Pixel::Shell::shellFillRect()`; the cursor is an `OBJ::Shape` whose colour is
+animated by `Pixel::UI::AnimationExecution` through
+`Pixel::Shell::makeCursorBlinkAnimation()`.
+
+The `settings` button opens a panel drawn into the same target buffer. Its
+theme, font-size and blink-speed controls are `UI::Button` objects too, laid out
+over the panel. Their rounded corners, centred labels, hover brightening and
+click detection all come from `UI::Button`; the shell only supplies bounds,
+palette and `onClick` actions. A transparent catcher button handles clicks
+outside the panel. There is no second window, no SDL widget and no new rendering
+backend.
+
+The TTY entry point enables raw stdin mode while it runs, calls `tick()` for
+the cursor and restores the terminal in its destructor. Button state is updated
+only in the desktop path through `ShellView::update(Window&)`.
+
+### Measured shell cost
+
+Same machine and flags as [Measurement setup](#measurement-setup); median of
+five runs for CPU-only rows and three runs for process-spawning rows from
+`pixel_shell_bench`:
+
+| Operation | Median | Min | Max |
+|---|---:|---:|---:|
+| Tokenize one `if`-block | 0.5 µs | 0.5 µs | 0.5 µs |
+| Tokenize + parse one `if`-block | 1.2 µs | 1.2 µs | 1.3 µs |
+| Execute one `if`-block with builtins | 6.2 µs | 6.2 µs | 6.3 µs |
+| Execute `help commands` | 7.1 µs | 6.8 µs | 7.5 µs |
+| Execute real `/bin/echo bench` | 845.8 µs | 835.5 µs | 852.7 µs |
+| Execute real `printf ... | grep` pipeline | 1484.1 µs | 1472.2 µs | 1485.1 µs |
+| Draw shell view, 800×500, themed | 292.6 µs | 292.2 µs | 294.4 µs |
+
+These are the values of one recorded run. Process-spawning rows and cached
+draws vary slightly between runs; rerun `pixel_shell_bench` for current values.
+The draw row includes the coloured header, dividers, prompt bar, 40 output
+lines and the animated cursor, not just cached glyph blitting.
+
+Reproduce and validate:
+
+```bash
+./build/pixel_shell_bench
+./build/pixel_shell_test
+```
+
+`pixel_shell_test` creates a temporary directory and checks parser word/source
+handling, real file IO, redirection, pipelines, PowerShell aliases, the large
+help system, variables, multi-line blocks, `&&` / `||` chains and precedence,
+`Pixel::IO` byte decoding (`ESC [ A/B`, `ESC O A/B`, page/home/end, Enter,
+Backspace, Ctrl-C/S, UTF-8), injected decoder events reaching
+`ShellView::onInput()` and writing history into `Session::input`, history recall
+through real SDL `Window::update()` events, exit handling, the `Pixel::IO`
+scroll helpers, `Pixel::Animation` cursor, SDL wheel/PageDown events, view
+rendering, window registration and the no-argument plus screen entry-point
+signatures.
+
+
+---
+
+## Performance and system internals
+
+All numbers in this section are **measurements of the current tree**, not
+estimates. The benchmark sources live in `benchmark/` and are built by the
+optional `PIXEL_BUILD_BENCHMARKS` CMake targets, so every value can be
+reproduced with the commands at the end of this section.
+
+### Measurement setup
+
+| Item | Value |
+|---|---|
+| Date | 2026-11-29 |
+| CPU | Intel(R) Core(TM) i9-10900F @ 2.80 GHz, 10 cores / 20 threads |
+| OS / arch | Linux, x86_64, little endian |
+| Compiler | `/usr/bin/c++` = GCC 13.3.0 |
+| CMake | 3.28.3, Ninja |
+| Compile flags | `-O3 -DNDEBUG -std=c++20` |
+| Libraries | SDL2 2.30.0, FreeType 26.1.20, Fontconfig 2.15.0 |
+| Buffer | 800 × 600 ARGB8888 = **1,920,000 bytes** per target |
+
+Each benchmark prints the median of 5 independent timing runs plus the minimum
+and maximum of those runs. Warm-up runs (10 % of the repetitions) fill lazy
+caches before timing. A checksum over every 997th pixel is added to a sink so
+the compiler cannot remove the drawing work. The window and frame benchmarks
+set `Window::initialized = true` but leave `texture == nullptr`: they measure
+CPU drawing and dirty-rect bookkeeping, **not** SDL driver or GPU present time.
+Text uses the bundled `Inter` font and a 20-codepoint UTF-8 string
+(`Hällo Pixel -- UTF-8`).
+
+### Measured results, Release (`-O3`)
+
+All times are per operation; lower is better.
+
+| Operation | Median | Range of the 5 runs | What is measured |
+|---|---:|---:|---|
+| `buffer clear 800x600` | 46.5 µs | 46.1–46.8 µs | `std::fill` of the whole 1,920,000-byte buffer |
+| `rectangle 200x200 opaque` | 66.6 µs | 66.1–70.1 µs | clear + filled `OBJ::rectangle()` |
+| `circle 100x100 smooth=false` | 301.7 µs | 300.9–303.5 µs | clear + hard 360-point polygon fill and outline |
+| `circle 100x100 smooth=true filled` | 609.0 µs | 603.9–610.7 µs | clear + 4×4 supersampled coverage |
+| `circle 100x100 smooth=true outline` | 340.1 µs | 338.1–340.8 µs | clear + edge-bucketed 4×4 outline |
+| `transform rotate45 scale1.5` | 1375.8 µs | 1373.9–1379.4 µs | clear + transformed 200×200 rectangle |
+| `transform opacity0.5` | 995.1 µs | 991.6–997.0 µs | clear + transformed 200×200 rectangle at 50 % opacity |
+| `text first draw, size 18` | 345.2 µs | 341.6–396.4 µs | first draw with an empty glyph cache |
+| `text cached draw, size 18` | 57.4 µs | 56.7–58.9 µs | repeated draw with cached masks/kerning |
+| `text first draw, size 48` | 425.6 µs | 419.2–472.7 µs | first draw with an empty glyph cache |
+| `text cached draw, size 48` | 99.5 µs | 98.2–100.0 µs | repeated draw with cached masks/kerning |
+| `window clear 200x200 dirty` | 4.4 µs | 4.1–4.5 µs | erase old rect + build upload list, CPU only |
+| `window clear full 800x600` | 50.5 µs | 50.2–51.9 µs | full-buffer erase + upload list, CPU only |
+| `window move 1px (two rects)` | 0.1 µs | 0.1–0.2 µs | one old 1×1 rect and one new 1×1 rect |
+| `example-like frame, CPU draw+upload-list` | **1923.4 µs** | 1912.0–1934.7 µs | three transformed draws + two texts + one smooth circle, no SDL present |
+
+
+The full-frame benchmark uses fixed mid-animation values so it is
+deterministic: a 22.5°/1.25×/0.85-opacity text frame, a 30°/1.3×/0.8-opacity
+rounded smooth button with a label, and a 45°/1.5×/0.7-opacity smooth filled
+circle. At 60 fps the frame budget is 16.667 ms; the measured CPU work is
+**1.923 ms, i.e. 11.5 % of that budget**. The earlier value of 3.02 ms/frame
+reported outside this harness is **1.097 ms (36.3 %) higher** than the current
+CPU-side result. GPU presentation and SDL event handling are excluded from
+both numbers.
+
+### Why it behaves this way
+
+#### Frame pacing
+
+`example/main.cpp` measures each frame with `SDL_GetTicks()` and sleeps the
+remainder of a 16 ms target with `SDL_Delay()`. VSync is not requested because
+driver behaviour would make the result platform-dependent. Without this
+pacing the loop would consume a full CPU core even with no visible change.
+
+#### Dirty rectangles and uploads
+
+`Window` keeps three pieces of state:
+
+- `drawn_`: the bounding rectangle written by the last `draw()` pass. It must
+  survive until the next `clear()`, otherwise a moving object leaves a trail.
+- `newUpload_`: the rectangle written by the current frame.
+- `uploads_`: a vector of rectangles to send to SDL. It receives the erased
+  `drawn_` rectangle in `clear()` and `newUpload_` at the end of `render()`.
+
+`setPixel()` first compares the old colour; unchanged pixels are neither
+recorded nor uploaded. On a normal frame, clearing is `O(drawn_ area)`, not
+`O(width * height)`, and the upload is one `SDL_UpdateTexture()` per rectangle.
+The old and new areas are never merged into one large rectangle, so the space
+between two positions is not transferred. A moving 1×1 pixel from `x=10` to
+`x=500` produces exactly `x=10..10` and `x=500..500`, never `x=0..500`.
+`pixel_window_regression` prints and asserts those exact coordinates plus the
+absence of a trail. The first frame and every `bgColor` change use one
+full-frame rectangle. Direct writes to `Window::pixels` bypass tracking.
+
+#### Primitives
+
+`OBJ::rectangle()` and `OBJ::line()` are integer rasterisers.
+`OBJ::circle()` builds a 360-point polygon each draw. With `smooth = false`
+the polygon is filled with `Help::fillPolygon()` and stroked by 360 line calls.
+With `smooth = true`, 4×4 subsamples produce 0..16 coverage per pixel in one
+pass. Filled smooth circles are the most expensive ordinary primitive
+(609.0 µs at 100×100 here), so prefer `smooth = false` for large circles.
+
+The smooth outline path buckets edges by scanline and restricts each edge to
+the x-range it can reach, with a per-sample stamp preserving the original
+"one hit per sample" rule. That is why the outline is cheaper (340.1 µs) than
+the filled smooth circle in this benchmark. Circle deformation is `O(360²)`
+only when at least one radius actually differs from its base radius; otherwise
+it resets 360 radii in `O(360)`. Animating many `corner` points every frame
+still triggers the quadratic neighbour loop.
+
+`OBJ::rounded()` generates `bodyCorner.size() * 13` polygon vertices before
+scanline filling; a four-corner button therefore creates 52 vertices.
+
+#### Transforms and opacity
+
+An active `Transform` routes the draw through `TransformedTarget<Target>`.
+Primitives render into a pooled RGBA buffer the size of the target
+(1,920,000 bytes at 800×600); `clearTouched()` resets only the pixels painted
+by the previous use, so pooling does not re-clear or re-allocate the full
+buffer every frame. `flush()` walks only the destination bounds of the touched
+source rectangle, maps each destination pixel back through the inverse affine
+transform, and bilinearly samples four source texels. Row bounds are computed
+in float once per row; the inner loop is Q16 fixed-point integer work.
+Compositing is integer source-over, with cached 256-entry blend tables for
+opaque destinations.
+
+Cost is therefore proportional to the **transformed footprint**, not to the
+whole frame, but a large rotated/scaled shape still costs about 1 ms here.
+Nesting adapters adds another full-size buffer and another resample pass. The
+full-size source buffer is a deliberate trade-off: a smaller bounds-aware
+buffer would require bounds hints at every draw call and risks clipping text
+overflow or rotated edges. Keeping it full-size costs memory, not measured
+runtime.
+
+#### Text
+
+One `FT_Library` is shared process-wide. `FT_Set_Pixel_Sizes()` runs only when
+the effective size changes, including direct assignment to `Text::size`.
+Rasterised 8-bit glyph masks and kerning pairs are cached per `Text` instance
+and invalidated when the font path or size changes. A cold 20-codepoint draw
+costs 345.2 µs (size 18) or 425.6 µs (size 48) because FreeType loads and
+renders every glyph; the cached draw costs 57.4 µs and 99.5 µs, i.e. 6.01×
+and 4.28× faster. Animating a text position or colour now reuses those masks.
+
+#### Animation
+
+`Run` owns `AnimationExecution<T>` objects and calls `update()` once per frame.
+Each execution reads `std::chrono::steady_clock`, interpolates only enabled
+properties, writes the target fields, and removes itself in the frame its
+`finished()` becomes true. `LifetimeToken` lets an expired target invalidate
+the animation instead of keeping it alive. This path is not separately
+benchmarked; it is small compared with transform and smooth-circle work.
+
+#### Framebuffer backend
+
+`Screen_` converts RGBA to the framebuffer channel layout through 256-entry
+lookup tables and caches the last packed colour; `getPixel()` uses reverse
+tables. This removes four multiply/divide operations per pixel, but every
+pixel is still written through `/dev/fb0` mmap and there is no dirty tracking
+there. It remains slower than the SDL buffer path and is Linux-specific.
+
+### Unoptimised build
+
+With `-O0 -DNDEBUG -std=c++20` on the same machine, the primitive benchmark
+gives these exact medians:
+
+| Operation | `-O3` | `-O0` | Slowdown |
+|---|---:|---:|---:|
+| `buffer clear 800x600` | 46.5 µs | 976.2 µs | 21.0× |
+| `circle 100x100 smooth=true filled` | 609.0 µs | 3787.6 µs | 6.22× |
+| `circle 100x100 smooth=true outline` | 340.1 µs | 2053.2 µs | 6.04× |
+| `transform rotate45 scale1.5` | 1375.8 µs | 9099.2 µs | 6.61× |
+| `transform opacity0.5` | 995.1 µs | 6717.2 µs | 6.75× |
+
+CMake defaults to `Release` when no build type is given; pass
+`-DCMAKE_BUILD_TYPE=Debug` explicitly only when debug symbols are needed.
+
+### Reproducing the numbers
+
+```bash
+sh cmake-configure.sh
+cmake --build build -j
+./build/pixel_primitives_bench
+./build/pixel_text_bench
+./build/pixel_window_bench
+./build/pixel_frame_bench
+./build/pixel_window_regression
+./build/pixel_shell_bench
+./build/pixel_shell_test
+```
+
+`--fresh` is available from CMake 3.24; with older versions remove `build/`
+first. If CMake fails while testing the compiler because `/usr/bin/gmake`
+does not exist in that shell, install `build-essential` or configure with
+`-G Ninja`; see [Troubleshooting](#troubleshooting). Small differences between
+runs are normal CPU frequency and scheduler noise; the printed min/max show
+the observed spread.
 
 ---
 
@@ -1286,7 +2107,11 @@ opacity once for the whole draw call.
 - **Window lifecycle is limited.** `close()` calls the process-global
   `SDL_Quit()`, `Window` is copyable despite owning raw SDL handles,
   `create()` has no software fallback and leaks a partially created window on
-  failure, and there is no `removeObject()`.
+  failure. `removeObject()` exists but does not transfer ownership.
+- **Shell commands are not sandboxed.** Builtins are handled in-process, but
+  every other command runs through `/bin/sh -c` with real filesystem and
+  process access. PowerShell aliases are translations, not full object
+  pipelines; scriptblocks and .NET types are unsupported; see [Shell](#shell).
 - **Fixed-size circle control array.** `Shape::corner` has exactly 360 entries.
 - **Framebuffer backend is Linux-specific** and needs access to `/dev/fb0`.
   `clear()` ignores `xoffset`/`yoffset`, `getPixel()` hardcodes alpha `0xFF`,
@@ -1302,6 +2127,7 @@ opacity once for the whole draw call.
 
 | Symptom | Cause / fix |
 |---|---|
+| CMake says `no such file or directory` for `/usr/bin/gmake` during compiler test | The selected generator needs GNU Make, but `gmake` is missing/broken in that environment (e.g. a VS Code toolchain with GCC 16/CMake 4.4). Install `build-essential`, or configure with Ninja: `cmake -S . -B build -G Ninja`. Make sure the terminal running CMake has `/usr/bin` in `PATH`. |
 | `Pixel::std::...` compiler errors | A `namespace Pixel {` was left unclosed in a header; check brace balance. |
 | `invalid use of incomplete type 'Frame'` | `run.hpp` must be included after `frame.hpp`/`pixel.hpp`; do not include `animation.hpp` alone when calling `apply()`. |
 | `undefined reference to ...updateAnimations` | Stale design: use `Run` / `Animatable` instead of a free helper function; do a clean rebuild. |
@@ -1323,6 +2149,14 @@ opacity once for the whole draw call.
 | Fonts do not render | Bundled file was not found; check `fonts/`, `PIXEL_FONT_DIR` or `PIXEL_FONTS_DIR`. A direct path/family still works: `text.setFont("/path/to/font.ttf")`. |
 | Framebuffer init fails | No `/dev/fb0` permissions; check user group or run from a TTY. |
 | Framebuffer `clear()` fills the wrong area | `clear()` ignores `xoffset`/`yoffset`, unlike `setPixel()`/`getPixel()`. |
+| `_sh(screen)` or `_sh()` returns `false` immediately | No `/dev/fb0` or no permission. Use `pixel_shell_test` for headless validation, or call `Session::submit()` from a small `main.cpp`. |
+| Shell has no visible prompt | The target was not initialized: call `window.create()` / `screen.init()` first, or use `sh()` / `_sh()`, which do it for you. |
+| Typing or Up/Down does nothing in an embedded loop | The window must call `update()` and the view must be registered with `window.addObject(&view)`; `ShellView::onEvent()` is fed from `SDL_PollEvent()` there and turns SDL keys into `Pixel::IO::InputEvent` values for `onInput()`. Also call `view.startInput()` after `create()`. |
+| A custom TTY loop prints `^[[A` instead of recalling a command | The loop still reads raw bytes itself. Use `Pixel::IO::InputDecoder` / `readInput()` and pass every `InputEvent` to `ShellView::onInput()`; `Up` then writes the recalled line into `Session::input`. |
+| Scrolling or blinking does nothing | The view must be registered and the loop must call `window.update()`; TTY code must call `view.tick()`. Wheel and PageUp/PageDown only affect a registered `ShellView`. |
+| `pwd` seems wrong or missing | The bottom-left prompt shows `Session::workingDirectory`; there is no header `pwd`. `cd` changes that session directory only, not the host process directory. |
+| Terminal stays in raw mode after a crash | `Pixel::IO::RawTerminal` restores it on normal scope exit; a hard kill needs `reset` or `stty sane`. |
+| Shell says `command not found` or exits with status N | The real tool is missing from `PATH` or returned non-zero. Check with `command -v <tool>`; error output is merged into the scrollback. |
 
 ---
 
@@ -1332,6 +2166,7 @@ opacity once for the whole draw call.
 Pixel/
 ├── CMakeLists.txt
 ├── README.md
+├── cmake-configure.sh     generator-safe configure task helper
 ├── include/
 │   ├── pixel.hpp        public umbrella header
 │   ├── color.hpp        RGB/RGBA constants
@@ -1349,7 +2184,8 @@ Pixel/
 │   ├── transformed.hpp  TransformedTarget render adapter
 │   ├── IO/
 │   │   ├── screen.hpp   framebuffer backend
-│   │   └── render.hpp   Pixel::IO helpers
+│   │   ├── render.hpp   Pixel::IO object queue
+│   │   └── text.hpp     Pixel::IO text I/O and scroll helpers
 │   ├── obj/
 │   │   ├── obj.hpp      Shape, rectangle, line, circle
 │   │   ├── obj2.hpp     rounded shapes
@@ -1362,8 +2198,23 @@ Pixel/
 │       └── run.hpp      interpolation and execution
 ├── example/
 │   └── main.cpp         full demo of Frame/Button/Shape animations
+│                        (the shell is header-only in shell/)
+├── benchmark/
+│   ├── bench.hpp        shared timing harness and 800x600 buffer
+│   ├── primitives_bench.cpp   rectangle/circle/transform measurements
+│   ├── text_bench.cpp         cold and cached glyph-cache measurements
+│   ├── window_bench.cpp       dirty-rect clear/upload measurements
+│   ├── frame_bench.cpp        deterministic example-like CPU frame
+│   ├── shell_bench.cpp        shell tokenize/parse/execute/draw measurements
+│   ├── shell_test.cpp         real commands, help, lifecycle and API regression
+│   └── window_regression.cpp  exact old/new upload rectangles + trail test
 ├── shell/
-│   └── shell.hpp        empty stub (`// ...`), not used by the build
+│   ├── shell_lexer.hpp        tokenizer with source offsets
+│   ├── shell_parser.hpp       words, statements, pipelines, if/else
+│   ├── shell_interpreter.hpp  values, expressions, real /bin/sh -c execution
+│   ├── help.hpp               topic help, command reference, search
+│   ├── shell_view.hpp         ShellView, UI::Button controls and blink animation
+│   └── shell.hpp              no-argument sh()/_sh() entry points and alias
 └── .vscode/
     ├── tasks.json
     └── c_cpp_properties.json

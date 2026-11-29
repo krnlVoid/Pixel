@@ -2,7 +2,11 @@
 #include "../include/pixel.hpp"
 #include "../include/color.hpp"
 
+// The shell is header-only: call Pixel::Shell::sh() / _sh() from any main.cpp.
+
 int main() {
+    Pixel::Shell::sh();
+
     Pixel::UI::Window window(800, 600);
 
     if (!window.init())
@@ -42,7 +46,7 @@ int main() {
     frameAnim.rotation = {true, 0, 0, 0, 0, 0, 360};
     frameAnim.scale = {true, 1, 1, 1.5f, 1.5f};
     frameAnim.opacity = {true, 0.0f, 1.0f};
-    frameAnim.duration = 5000*2;
+    frameAnim.duration = 5000;
     frameAnim.loop = true;
 
     run << frame << frameAnim;
@@ -59,6 +63,9 @@ int main() {
     button.text.font = Pixel::OBJ::FontPreset::JetBrainsMono;
     button.bounds = {40, 140, 160, 50};
     button.create(window);
+    button.action.onClick = []() {
+        std::cout << "Button clicked!\n";
+    };
 
     Pixel::UI::Animation buttonAnim;
     buttonAnim.position = {true, 40, 140, 500, 400};
@@ -102,9 +109,49 @@ int main() {
 
     run << shape << shapeAnim;
 
+    // --------------------------------------------------------
+    // CLICKABLE TEXT (Frame + fully transparent Button)
+    // --------------------------------------------------------
+
+    Pixel::OBJ::Text clickText(
+        648, 556, "GOOD DAY", Pixel::OBJ::FontPreset::Inter
+    );
+    clickText.color = Color::RGBA_WHITE;
+    clickText.size = 18;
+
+    Pixel::UI::Frame clickFrame(window);
+    clickFrame.bounds = {640, 550, 140, 32};
+    clickFrame.content.text = &clickText;
+
+    Pixel::UI::Button clickArea;
+    clickFrame.content.button = &clickArea;
+    clickArea.metadata.name.clear();
+    clickArea.text.text.clear();
+    clickArea.text.size = 0;
+    clickArea.bounds.x = clickFrame.bounds.x;
+    clickArea.bounds.y = clickFrame.bounds.y;
+    clickArea.bounds.width = clickFrame.bounds.width;
+    clickArea.bounds.height = clickFrame.bounds.height;
+    clickArea.opacity = 0.0f;
+    clickArea.action.onClick = []() {
+        std::cout << "Clickable text clicked!\n";
+    };
+    clickArea.create(window);
+
+    // Without pacing the loop would run as fast as the CPU allows and burn
+    // 100 % even when there is nothing new to show.
+    constexpr Uint32 targetFrameMs = 1000 / 60;
+
     while (window.running) {
+        const Uint32 frameStart = SDL_GetTicks();
+
         window.update();
         window.render();
+
+        const Uint32 spent = SDL_GetTicks() - frameStart;
+
+        if (spent < targetFrameMs)
+            SDL_Delay(targetFrameMs - spent);
     }
 
     window.close();

@@ -545,6 +545,31 @@ inline bool updateCircleDeformation(Shape& shape) {
         }
     }
 
+    // Without any changed radius the neighbour loop below would only
+    // reapply the base radius. Skip the quadratic work in that common case.
+    bool anyDeformation = false;
+
+    for (unsigned int i = 0; i < 360; ++i) {
+        const auto& point = shape.corner[i];
+
+        if (std::abs(point.targetRadius - point.baseRadius) >
+            Internal::EPSILON) {
+            anyDeformation = true;
+            break;
+        }
+    }
+
+    if (!anyDeformation) {
+        for (unsigned int i = 0; i < 360; ++i) {
+            auto& point = shape.corner[i];
+
+            point.radius = point.baseRadius;
+            point.lastRenderedRadius = point.baseRadius;
+        }
+
+        return true;
+    }
+
     // --------------------------------------------------------
     // Calculate deformation
     // --------------------------------------------------------
@@ -821,51 +846,6 @@ inline bool circle(
         return false;
     };
 
-    for (int y = startY; y <= endY; ++y) {
-        for (int sy = 0; sy < SAMPLES; ++sy) {
-            const double sampleY =
-                y + (sy + 0.5) / SAMPLES;
-
-            intersections.clear();
-
-            for (int i = 0; i < POINT_COUNT; ++i) {
-                const auto& a = polygon[i];
-                const auto& b = polygon[(i + 1) % POINT_COUNT];
-
-                if ((a.second <= sampleY && b.second > sampleY) ||
-                    (b.second <= sampleY && a.second > sampleY)) {
-
-                    const double t =
-                        (sampleY - a.second) /
-                        (b.second - a.second);
-
-                    intersections.push_back(
-                        a.first + t * (b.first - a.first)
-                    );
-                }
-            }
-
-            std::sort(intersections.begin(), intersections.end());
-
-            if (shape.isFilled) {
-                for (int x = startX; x <= endX; ++x) {
-                    int covered = 0;
-
-                    for (int sx = 0; sx < SAMPLES; ++sx) {
-                        const double sampleX =
-                            x + (sx + 0.5) / SAMPLES;
-
-                        if (inside(sampleX, intersections))
-                            ++covered;
-                    }
-
-                    // Accumulate coverage across all sample rows.
-                    // This buffer is initialized below.
-                }
-            }
-        }
-    }
-
     // Per-pixel coverage buffer.
     const size_t width =
         static_cast<size_t>(endX - startX + 1);
@@ -879,50 +859,127 @@ inline bool circle(
 
     std::vector<unsigned char> coverage(width * height, 0);
 
-    for (int y = startY; y <= endY; ++y) {
-        for (int sy = 0; sy < SAMPLES; ++sy) {
-            const double sampleY =
-                y + (sy + 0.5) / SAMPLES;
+    // Only edges within half a pixel of a scanline can contribute to an
+    // outline sample. Bucket them once instead of scanning all 360 edges
+    // for every subsample.
+    std::vector<std::vector<int>> outlineEdges;
 
-            intersections.clear();
+    if (!shape.isFilled) {
+        const int rowCount = endY - startY + 1;
 
-            for (int i = 0; i < POINT_COUNT; ++i) {
-                const auto& a = polygon[i];
-                const auto& b = polygon[(i + 1) % POINT_COUNT];
+        outlineEdges.resize(static_cast<std::size_t>(rowCount));
 
-                if ((a.second <= sampleY && b.second > sampleY) ||
-                    (b.second <= sampleY && a.second > sampleY)) {
+        for (int i = 0; i < POINT_COUNT; ++i) {
+            const auto& a = polygon[i];
+            const auto& b = polygon[(i + 1) % POINT_COUNT];
 
-                    const double t =
-                        (sampleY - a.second) /
-                        (b.second - a.second);
+            const int firstRow = std::max(
+                0,
+                static_cast<int>(
+                    std::floor(std::min(a.second, b.second) - 0.5)
+                ) - startY
+            );
 
-                    intersections.push_back(
-                        a.first + t * (b.first - a.first)
-                    );
+            const int lastRow = std::min(
+                rowCount - 1,
+                static_cast<int>(
+                    std::ceil(std::max(a.second, b.second) + 0.5)
+                ) - startY
+            );
+
+            for (int row = firstRow; row <= lastRow; ++row)
+                outlineEdges[static_cast<std::size_t>(row)].push_back(i);
+        }
+    }
+
+    if (shape.isFilled) {
+        for (int y = startY; y <= endY; ++y) {
+            for (int sy = 0; sy < SAMPLES; ++sy) {
+                const double sampleY =
+                    y + (sy + 0.5) / SAMPLES;
+
+                intersections.clear();
+
+                for (int i = 0; i < POINT_COUNT; ++i) {
+                    const auto& a = polygon[i];
+                    const auto& b = polygon[(i + 1) % POINT_COUNT];
+
+                    if ((a.second <= sampleY && b.second > sampleY) ||
+                        (b.second <= sampleY && a.second > sampleY)) {
+
+                        const double t =
+                            (sampleY - a.second) /
+                            (b.second - a.second);
+
+                        intersections.push_back(
+                            a.first + t * (b.first - a.first)
+                        );
+                    }
+                }
+
+                std::sort(intersections.begin(), intersections.end());
+
+                for (int x = startX; x <= endX; ++x) {
+                    for (int sx = 0; sx < SAMPLES; ++sx) {
+                        const double sampleX =
+                            x + (sx + 0.5) / SAMPLES;
+
+                        if (inside(sampleX, intersections)) {
+                            const size_t index =
+                                static_cast<size_t>(y - startY) * width +
+                                static_cast<size_t>(x - startX);
+
+                            ++coverage[index];
+                        }
+                    }
                 }
             }
+        }
+    } else {
+        // Walk only the edges that can reach a scanline, and only the x
+        // range those edges can cover. A stamp keeps the "one hit per
+        // sample" semantics of the old full-width scan.
+        std::vector<std::uint32_t> sampleStamp(width * height, 0);
+        std::uint32_t sampleId = 0;
 
-            std::sort(intersections.begin(), intersections.end());
+        for (int y = startY; y <= endY; ++y) {
+            for (int sy = 0; sy < SAMPLES; ++sy) {
+                const double sampleY =
+                    y + (sy + 0.5) / SAMPLES;
 
-            for (int x = startX; x <= endX; ++x) {
-                for (int sx = 0; sx < SAMPLES; ++sx) {
-                    const double sampleX =
-                        x + (sx + 0.5) / SAMPLES;
+                ++sampleId;
 
-                    bool hit = false;
+                for (const int i :
+                     outlineEdges[static_cast<std::size_t>(y - startY)]) {
+                    const auto& a = polygon[i];
+                    const auto& b = polygon[(i + 1) % POINT_COUNT];
 
-                    if (shape.isFilled) {
-                        hit = inside(sampleX, intersections);
-                    } else {
-                        // Only test nearby edges for an outline.
-                        for (int i = 0; i < POINT_COUNT; ++i) {
-                            const auto& a = polygon[i];
-                            const auto& b = polygon[(i + 1) % POINT_COUNT];
+                    if (sampleY < std::min(a.second, b.second) - 0.5 ||
+                        sampleY > std::max(a.second, b.second) + 0.5)
+                        continue;
 
-                            const double dx = b.first - a.first;
-                            const double dy = b.second - a.second;
-                            const double len2 = dx * dx + dy * dy;
+                    const double dx = b.first - a.first;
+                    const double dy = b.second - a.second;
+                    const double len2 = dx * dx + dy * dy;
+
+                    const int firstX = std::max(
+                        startX,
+                        static_cast<int>(
+                            std::floor(std::min(a.first, b.first) - 1.0)
+                        )
+                    );
+
+                    const int lastX = std::min(
+                        endX,
+                        static_cast<int>(
+                            std::ceil(std::max(a.first, b.first) + 1.0)
+                        )
+                    );
+
+                    for (int x = firstX; x <= lastX; ++x) {
+                        for (int sx = 0; sx < SAMPLES; ++sx) {
+                            const double sampleX =
+                                x + (sx + 0.5) / SAMPLES;
 
                             double t = 0.0;
 
@@ -940,18 +997,16 @@ inline bool circle(
                             const double ddy = sampleY - ey;
 
                             if (ddx * ddx + ddy * ddy <= 0.25) {
-                                hit = true;
-                                break;
+                                const size_t index =
+                                    static_cast<size_t>(y - startY) * width +
+                                    static_cast<size_t>(x - startX);
+
+                                if (sampleStamp[index] != sampleId) {
+                                    sampleStamp[index] = sampleId;
+                                    ++coverage[index];
+                                }
                             }
                         }
-                    }
-
-                    if (hit) {
-                        const size_t index =
-                            static_cast<size_t>(y - startY) * width +
-                            static_cast<size_t>(x - startX);
-
-                        ++coverage[index];
                     }
                 }
             }

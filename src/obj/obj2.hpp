@@ -1,3 +1,5 @@
+#pragma once
+
 // include 
 #include "obj.hpp"
 #include "../transformed.hpp"

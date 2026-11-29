@@ -16,6 +16,9 @@
 #include <fstream>
 #include <initializer_list>
 #include <memory>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace Pixel::OBJ {
 
@@ -118,6 +121,25 @@ private:
         static FontRuntime instance;
         return instance;
     }
+
+    // Rasterised coverage masks are reused between frames. FreeType glyph
+    // loading and rendering is by far the most expensive part of Text::draw();
+    // the mask itself is tiny (a few dozen bytes per glyph).
+    struct GlyphMask {
+        bool valid = false;
+        FT_UInt index = 0;
+        int width = 0;
+        int rows = 0;
+        int left = 0;
+        int top = 0;
+        int advance = 0;
+        std::vector<unsigned char> coverage;
+    };
+
+    std::unordered_map<std::uint32_t, GlyphMask> glyphCache_;
+    std::unordered_map<std::uint64_t, int> kerningCache_;
+    std::string cacheFontPath_;
+    unsigned int cacheSize_ = 0;
 
     FT_Face face_ = nullptr;
     std::string fontPath_;
@@ -309,6 +331,8 @@ public:
         if (!ensureSize())
             return false;
 
+        ensureGlyphCache();
+
         const int lineHeight = std::max(
             1,
             static_cast<int>(
@@ -325,7 +349,7 @@ public:
         FT_UInt previousGlyph = 0;
 
         for (size_t i = 0; i < value.size();) {
-            uint32_t codepoint = decodeUTF8(value, i);
+            const uint32_t codepoint = decodeUTF8(value, i);
 
             if (codepoint == '\n') {
                 penX = x;
@@ -337,114 +361,45 @@ public:
             if (codepoint == '\r')
                 continue;
 
-            FT_UInt glyphIndex =
-                FT_Get_Char_Index(face_, codepoint);
+            const GlyphMask& glyph = glyphFor(codepoint);
 
-            // Falls ein Zeichen fehlt, Ersatzzeichen versuchen.
-            if (glyphIndex == 0) {
-                glyphIndex = FT_Get_Char_Index(face_, 0xFFFD);
-
-                if (glyphIndex == 0)
-                    glyphIndex = FT_Get_Char_Index(face_, '?');
-            }
-
-            if (glyphIndex == 0) {
+            if (!glyph.valid) {
                 previousGlyph = 0;
                 continue;
             }
 
-            if (previousGlyph && FT_HAS_KERNING(face_)) {
-                FT_Vector kerning;
+            penX += kerningFor(previousGlyph, glyph.index);
 
-                if (!FT_Get_Kerning(
-                        face_,
-                        previousGlyph,
-                        glyphIndex,
-                        FT_KERNING_DEFAULT,
-                        &kerning)) {
-                    penX += static_cast<int>(kerning.x >> 6);
-                }
-            }
+            const int drawX = penX + glyph.left;
+            const int drawY = baseline - glyph.top;
 
-            if (FT_Load_Glyph(
-                    face_,
-                    glyphIndex,
-                    FT_LOAD_DEFAULT)) {
-                previousGlyph = 0;
-                continue;
-            }
+            for (int row = 0; row < glyph.rows; ++row) {
+                const std::size_t rowOffset =
+                    static_cast<std::size_t>(row) *
+                    static_cast<std::size_t>(glyph.width);
 
-            if (FT_Render_Glyph(
-                    face_->glyph,
-                    FT_RENDER_MODE_NORMAL)) {
-                previousGlyph = 0;
-                continue;
-            }
+                for (int col = 0; col < glyph.width; ++col) {
+                    const unsigned char coverage =
+                        glyph.coverage[rowOffset +
+                                       static_cast<std::size_t>(col)];
 
-            FT_GlyphSlot glyph = face_->glyph;
-            FT_Bitmap& bitmap = glyph->bitmap;
+                    if (!coverage)
+                        continue;
 
-            const int drawX = penX + glyph->bitmap_left;
-            const int drawY = baseline - glyph->bitmap_top;
-
-            const unsigned int pitch =
-                static_cast<unsigned int>(
-                    bitmap.pitch < 0
-                        ? -bitmap.pitch
-                        : bitmap.pitch
-                );
-
-            for (unsigned int row = 0;
-                 row < bitmap.rows; ++row) {
-
-                const unsigned char* rowData =
-                    bitmap.pitch >= 0
-                        ? bitmap.buffer + row * pitch
-                        : bitmap.buffer +
-                          (bitmap.rows - 1 - row) * pitch;
-
-                for (unsigned int col = 0;
-                     col < bitmap.width; ++col) {
-
-                    const int px = drawX + static_cast<int>(col);
-                    const int py = drawY + static_cast<int>(row);
+                    const int px = drawX + col;
+                    const int py = drawY + row;
 
                     if (px < 0 || py < 0 ||
                         px >= static_cast<int>(screen.width) ||
                         py >= static_cast<int>(screen.height))
                         continue;
 
-                    unsigned char coverage = 0;
-
-                    if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
-                        coverage = rowData[col];
-
-                        if (bitmap.num_grays > 1 &&
-                            bitmap.num_grays != 256) {
-                            coverage = static_cast<unsigned char>(
-                                static_cast<unsigned int>(coverage) *
-                                255 /
-                                (bitmap.num_grays - 1)
-                            );
-                        }
-                    }
-                    else if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
-                        coverage = (
-                            rowData[col / 8] &
-                            (0x80 >> (col % 8))
-                        ) ? 255 : 0;
-                    }
-                    else {
-                        continue;
-                    }
-
-                    if (coverage)
-                        blendPixel(screen, px, py, coverage);
+                    blendPixel(screen, px, py, coverage);
                 }
             }
 
-            penX += static_cast<int>(glyph->advance.x >> 6);
-            previousGlyph = glyphIndex;
+            penX += glyph.advance;
+            previousGlyph = glyph.index;
         }
 
         return true;
@@ -469,6 +424,8 @@ public:
         if (!ensureSize())
             return 0;
 
+        ensureGlyphCache();
+
         int penX = 0;
         int maxWidth = 0;
 
@@ -487,42 +444,18 @@ public:
             if (codepoint == '\r')
                 continue;
 
-            FT_UInt glyphIndex = FT_Get_Char_Index(face_, codepoint);
+            const GlyphMask& glyph = glyphFor(codepoint);
 
-            if (glyphIndex == 0) {
-                glyphIndex = FT_Get_Char_Index(face_, 0xFFFD);
-
-                if (glyphIndex == 0)
-                    glyphIndex = FT_Get_Char_Index(face_, '?');
-            }
-
-            if (glyphIndex == 0) {
+            if (!glyph.valid) {
                 previousGlyph = 0;
                 continue;
             }
 
-            if (previousGlyph && FT_HAS_KERNING(face_)) {
-                FT_Vector kerning;
-
-                if (!FT_Get_Kerning(
-                        face_,
-                        previousGlyph,
-                        glyphIndex,
-                        FT_KERNING_DEFAULT,
-                        &kerning)) {
-                    penX += static_cast<int>(kerning.x >> 6);
-                }
-            }
-
-            if (FT_Load_Glyph(face_, glyphIndex, FT_LOAD_DEFAULT)) {
-                previousGlyph = 0;
-                continue;
-            }
-
-            penX += static_cast<int>(face_->glyph->advance.x >> 6);
+            penX += kerningFor(previousGlyph, glyph.index);
+            penX += glyph.advance;
 
             maxWidth = std::max(maxWidth, penX);
-            previousGlyph = glyphIndex;
+            previousGlyph = glyph.index;
         }
 
         return maxWidth;
@@ -547,6 +480,127 @@ private:
         return true;
     }
 
+    void ensureGlyphCache() {
+        if (cacheFontPath_ != fontPath_ || cacheSize_ != appliedSize_) {
+            glyphCache_.clear();
+            kerningCache_.clear();
+            cacheFontPath_ = fontPath_;
+            cacheSize_ = appliedSize_;
+        }
+    }
+
+    const GlyphMask& glyphFor(std::uint32_t codepoint) {
+        auto existing = glyphCache_.find(codepoint);
+
+        if (existing != glyphCache_.end())
+            return existing->second;
+
+        GlyphMask mask;
+
+        FT_UInt index = FT_Get_Char_Index(face_, codepoint);
+
+        if (index == 0)
+            index = FT_Get_Char_Index(face_, 0xFFFD);
+
+        if (index == 0)
+            index = FT_Get_Char_Index(face_, '?');
+
+        mask.index = index;
+
+        if (index != 0 &&
+            !FT_Load_Glyph(face_, index, FT_LOAD_DEFAULT) &&
+            !FT_Render_Glyph(face_->glyph, FT_RENDER_MODE_NORMAL)) {
+
+            const FT_GlyphSlot slot = face_->glyph;
+            const FT_Bitmap& bitmap = slot->bitmap;
+
+            const unsigned int pitch = static_cast<unsigned int>(
+                bitmap.pitch < 0 ? -bitmap.pitch : bitmap.pitch
+            );
+
+            mask.width = static_cast<int>(bitmap.width);
+            mask.rows = static_cast<int>(bitmap.rows);
+            mask.left = slot->bitmap_left;
+            mask.top = slot->bitmap_top;
+            mask.advance = static_cast<int>(slot->advance.x >> 6);
+            mask.coverage.resize(
+                static_cast<std::size_t>(mask.width) *
+                static_cast<std::size_t>(mask.rows)
+            );
+
+            for (int row = 0; row < mask.rows; ++row) {
+                const unsigned char* rowData =
+                    bitmap.pitch >= 0
+                        ? bitmap.buffer +
+                          static_cast<std::size_t>(row) * pitch
+                        : bitmap.buffer +
+                          static_cast<std::size_t>(mask.rows - 1 - row) *
+                              pitch;
+
+                for (int col = 0; col < mask.width; ++col) {
+                    unsigned char coverage = 0;
+
+                    if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
+                        coverage = rowData[col];
+
+                        if (bitmap.num_grays > 1 &&
+                            bitmap.num_grays != 256) {
+                            coverage = static_cast<unsigned char>(
+                                static_cast<unsigned int>(coverage) * 255 /
+                                (bitmap.num_grays - 1)
+                            );
+                        }
+                    } else if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+                        coverage = (
+                            rowData[static_cast<std::size_t>(col) / 8] &
+                            (0x80 >> (col % 8))
+                        ) ? 255 : 0;
+                    } else {
+                        continue;
+                    }
+
+                    mask.coverage[
+                        static_cast<std::size_t>(row) *
+                            static_cast<std::size_t>(mask.width) +
+                        static_cast<std::size_t>(col)
+                    ] = coverage;
+                }
+            }
+
+            mask.valid = true;
+        }
+
+        return glyphCache_.emplace(codepoint, std::move(mask)).first->second;
+    }
+
+    int kerningFor(FT_UInt previous, FT_UInt current) {
+        if (previous == 0 || current == 0 || !FT_HAS_KERNING(face_))
+            return 0;
+
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(previous) << 32) | current;
+
+        auto existing = kerningCache_.find(key);
+
+        if (existing != kerningCache_.end())
+            return existing->second;
+
+        int value = 0;
+        FT_Vector kerning;
+
+        if (!FT_Get_Kerning(
+                face_,
+                previous,
+                current,
+                FT_KERNING_DEFAULT,
+                &kerning)) {
+            value = static_cast<int>(kerning.x >> 6);
+        }
+
+        kerningCache_[key] = value;
+        return value;
+    }
+
     void initialize(FontPreset preset) {
         if (!runtime().library)
             return;
@@ -566,6 +620,11 @@ private:
         }
 
         appliedSize_ = 0;
+
+        glyphCache_.clear();
+        kerningCache_.clear();
+        cacheFontPath_.clear();
+        cacheSize_ = 0;
     }
 
     static bool findFont(

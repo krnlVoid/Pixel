@@ -2,9 +2,11 @@
 
 // include 
 #include "../src/IO/render.hpp"
+#include "../src/IO/text.hpp"
 #include "../src/UI/frame.hpp"
 #include "../src/UI/animation.hpp"
 #include "../src/UI/run.hpp"
+#include "../shell/shell.hpp"
 
 #define PIXEL_VERSION_MAJOR 0
 #define PIXEL_VERSION_MINOR 1
