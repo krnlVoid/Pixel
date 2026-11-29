@@ -287,6 +287,8 @@ CMakeFiles/Pixel.dir/example/main.cpp.o: \
  /home/elias/Schreibtisch/Pixel/example/../include/../src/IO/../obj/obj2.hpp \
  /home/elias/Schreibtisch/Pixel/example/../include/../src/IO/../obj/obj.hpp \
  /home/elias/Schreibtisch/Pixel/example/../include/../src/IO/../obj/../IO/screen.hpp \
+ /home/elias/Schreibtisch/Pixel/example/../include/../src/IO/../obj/../lifetime.hpp \
+ /home/elias/Schreibtisch/Pixel/example/../include/../src/IO/../obj/../transform.hpp \
  /usr/include/c++/16.2.0/array /usr/include/c++/16.2.0/climits \
  /usr/lib/gcc/x86_64-unknown-linux-gnu/16.2.0/include/limits.h \
  /usr/lib/gcc/x86_64-unknown-linux-gnu/16.2.0/include/syslimits.h \
@@ -471,6 +473,7 @@ CMakeFiles/Pixel.dir/example/main.cpp.o: \
  /usr/include/c++/16.2.0/bits/node_handle.h \
  /usr/include/c++/16.2.0/bits/binders.h \
  /home/elias/Schreibtisch/Pixel/example/../include/../src/UI/animation.hpp \
+ /home/elias/Schreibtisch/Pixel/example/../include/../src/UI/run.hpp \
  /usr/include/c++/16.2.0/chrono /usr/include/c++/16.2.0/bits/chrono.h \
  /usr/include/c++/16.2.0/ratio /usr/include/c++/16.2.0/ctime \
  /usr/include/c++/16.2.0/bits/parse_numbers.h \
