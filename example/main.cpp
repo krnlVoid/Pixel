@@ -1,80 +1,96 @@
-// include 
+// include
 #include "../include/pixel.hpp"
 #include "../include/color.hpp"
 
-#include <chrono>
+int main() {
+    Pixel::UI::Window window(800, 600);
 
-inline bool testUI(Pixel::UI::Window& window) {
+    if (!window.init())
+        return EXIT_FAILURE;
 
-    static Pixel::OBJ::Shape circle;
-    static Pixel::UI::Frame frame(window);
-    static Pixel::UI::Animation animation;
+    if (!window.create())
+        return EXIT_FAILURE;
 
-    static bool initialized = false;
-    static bool hovering = false;
+    window.setName("Pixel Animation");
 
-    if (!initialized) {
+    Pixel::UI::Run run(window);
 
-        circle.color = Color::RGB_RED;
-        circle.isFilled = true;
+    // --------------------------------------------------------
+    // FRAME + TEXT
+    // --------------------------------------------------------
 
-        frame.bounds = { 100, 100, 60, 60 };
+    Pixel::OBJ::Text text(0, 0, "Hello Pixel");
+    text.color = Color::RGB_WHITE;
 
-        frame.content.shape = &circle;
-        frame.content.shapeType =
-            Pixel::UI::Frame::Content::ShapeType::circle;
+    Pixel::UI::Frame frame(window);
+    frame.bounds = {40, 40, 200, 60};
+    frame.content.text = &text;
 
-        animation.target.frame = &frame;
+    Pixel::UI::Animation frameAnim;
+    frameAnim.position = {true, 40, 40, 400, 300};
+    frameAnim.size = {true, 200, 60, 300, 100};
+    frameAnim.color = {true, Color::RGB_RED, Color::RGB_BLUE};
+    frameAnim.textSize = {true, 18, 48};
+    frameAnim.visibility = {true, true, true};
+    frameAnim.enabled = {true, true, true};
+    frameAnim.rotation = {true, 0, 0, 0, 0, 0, 360};
+    frameAnim.scale = {true, 1, 1, 1.5f, 1.5f};
+    frameAnim.opacity = {true, 0.0f, 1.0f};
+    frameAnim.duration = 2500;
+    frameAnim.loop = true;
 
-        animation.position.startX = 100;
-        animation.position.startY = 100;
-        animation.position.endX = 500;
-        animation.position.endY = 300;
+    run << frame << frameAnim;
 
-        animation.duration.duration = 2000;
-        animation.state.loop = true;
+    // --------------------------------------------------------
+    // BUTTON
+    // --------------------------------------------------------
 
-        window.addAnimation(&animation);
-        animation.play();
+    Pixel::UI::Button button;
+    button.metadata.name = "Klick";
+    button.style.rounded = true;
+    button.text.center = true;
+    button.bounds = {40, 140, 160, 50};
+    button.create(window);
 
-        initialized = true;
-    }
+    Pixel::UI::Animation buttonAnim;
+    buttonAnim.position = {true, 40, 140, 500, 400};
+    buttonAnim.size = {true, 160, 50, 240, 80};
+    buttonAnim.color = {true, Color::RGB_GREEN, Color::RGB_DARKGREEN};
+    buttonAnim.cornerRadius = {true, 4.0f, 24.0f};
+    buttonAnim.visibility = {true, true, true};
+    buttonAnim.enabled = {true, true, true};
+    buttonAnim.textSize = {true, 18, 32};
+    buttonAnim.rotation = {true, 0, 0, 0, 0, 0, 90};
+    buttonAnim.scale = {true, 1, 1, 2.0f, 2.0f};
+    buttonAnim.opacity = {true, 0.3f, 1.0f};
+    buttonAnim.duration = 2000;
+    buttonAnim.loop = true;
 
-    const int centerX = frame.bounds.x + 30;
-    const int centerY = frame.bounds.y + 30;
+    run << button << buttonAnim;
 
-    const int dx = window.mouseX - centerX;
-    const int dy = window.mouseY - centerY;
+    // --------------------------------------------------------
+    // SHAPE (in einem Frame, damit sie gezeichnet wird)
+    // --------------------------------------------------------
 
-    const bool mouseOver = dx * dx + dy * dy <= 30 * 30;
+    Pixel::OBJ::Shape shape;
+    shape.color = Color::RGB_YELLOW;
 
-    if (mouseOver && window.mousePressed) {
-        animation.pause(3000);
-        hovering = true;
-        return true;
-    }
+    Pixel::UI::Frame shapeFrame(window);
+    shapeFrame.bounds = {40, 240, 100, 100};
+    shapeFrame.content.shape = &shape;
 
-    if (animation.isPaused())
-        return true;
+    Pixel::UI::Animation shapeAnim;
+    shapeAnim.position = {true, 40, 240, 600, 500};
+    shapeAnim.size = {true, 100, 100, 180, 180};
+    shapeAnim.color = {true, Color::RGB_YELLOW2, Color::RGB_WHITE};
+    shapeAnim.cornerRadius = {true, 0.0f, 20.0f};
+    shapeAnim.rotation = {true, 0, 0, 0, 0, 0, 180};
+    shapeAnim.scale = {true, 1, 1, 2.0f, 2.0f};
+    shapeAnim.opacity = {true, 1.0f, 0.2f};
+    shapeAnim.duration = 3000;
+    shapeAnim.loop = true;
 
-    if (mouseOver) {
-        animation.stop();
-        hovering = true;
-    }
-    else if (hovering) {
-        hovering = false;
-        animation.play();
-    }
-
-    return true;
-}
-
-int main(void) {
-    Pixel::UI::Window window;
-
-    window.create();
-
-    testUI(window);
+    run << shape << shapeAnim;
 
     while (window.running) {
         window.update();
@@ -82,61 +98,5 @@ int main(void) {
     }
 
     window.close();
-
-    return 0;
-
-    Pixel::Screen screen;
-    if (!screen.init()) {
-        std::cerr << "Error: screen.init() failed\n";
-        return 1;
-    }
-
-    // screen.clear(Color::RGB_BLACK);
-
-    Pixel::Shape cube;
-    cube.x = 120;
-    cube.y = 120;
-    cube.height = 100;
-    cube.width  = 100;
-    cube.color  = Color::RGB_BLUE;
-    cube.smooth = true;
-
-    Pixel::Shape ci;
-    ci.color = Color::RGB_YELLOW2;
-    ci.x = 450;
-    ci.y = 450;
-    ci.corner[90].radius = 70.0f;
-    ci.circleInfluence   = 60;
-    ci.height = 150;
-    ci.width  = 150;
-    ci.isFilled = true;
-    ci.smooth   = true;
-
-    Pixel::Shape box;
-    box.bodyCorner = {
-        {100+490, 100+490, 40},
-        {300+490, 100+490, 40},
-        {300+490, 250+490, 40},
-        {100+490, 250+490, 40}
-    };
-    box.color = Color::RGB_DARKRED;
-    box.isFilled = true;
-    box.smooth = true;
-
-    Pixel::OBJ::Text text(300, 100, "Hello, World!");
-    text.color = Color::RGBA_WHITE;
-    text.size = 24;
-    text.draw(screen);
-
-    Pixel::OBJ::rounded(screen, box);
-
-    Pixel::OBJ::circle(screen,ci);
-
-    Pixel::OBJ::rectangle(screen, cube);
-
-    if (!Pixel::IO::render(screen)) {
-        std::cerr << "Error: render\n";
-        return 1;
-    }
-    return 0;
+    return EXIT_SUCCESS;
 }
