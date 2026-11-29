@@ -1,189 +1,105 @@
 #pragma once
 
 // include
-#include <algorithm>
-#include <chrono>
-#include <limits>
+#include <cstdint>
 
-// Frame, Shape and Animatable must be complete here because update()
-// writes to them. window.hpp does not include this header, so no cycle.
-#include "frame.hpp"
+#include "../../include/color.hpp"
 
 namespace Pixel::UI {
 
-    struct Animation : Animatable {
+// ------------------------------------------------------------
+// ANIMATION DESCRIPTION
+// ------------------------------------------------------------
 
-        struct State {
-            bool enabled = true;
-            bool playing = false;
-            bool loop = false;
-        } state;
+// Pure data: which properties should be interpolated, from which
+// start value to which end value, and how long it takes.
+// The execution engine lives in run.hpp.
+struct Animation {
 
-        struct Duration {
-            unsigned int duration = 1000;
-            unsigned int elapsed = 0;
-        } duration;
+    struct {
+        bool enabled = false;
 
-        struct Target {
-            UI::Frame* frame = nullptr;
-            OBJ::Shape* shape = nullptr;
-        } target;
+        int startX = 0;
+        int startY = 0;
+        int endX = 0;
+        int endY = 0;
+    } position;
 
-        struct Position {
-            int startX = 0;
-            int startY = 0;
+    struct {
+        bool enabled = false;
 
-            int endX = 0;
-            int endY = 0;
-        } position;
+        unsigned int startWidth = 0;
+        unsigned int startHeight = 0;
+        unsigned int endWidth = 0;
+        unsigned int endHeight = 0;
+    } size;
 
-        struct Size {
-            unsigned int startWidth = 100;
-            unsigned int startHeight = 100;
+    struct {
+        bool enabled = false;
 
-            unsigned int endWidth = 100;
-            unsigned int endHeight = 100;
-        } size;
+        float startX = 0;
+        float startY = 0;
+        float startZ = 0;
 
-        std::chrono::steady_clock::time_point previousTime;
-        std::chrono::steady_clock::time_point pauseUntil{};
+        float endX = 0;
+        float endY = 0;
+        float endZ = 0;
+    } rotation;
 
-        void play() {
-            if (state.playing)
-                return;
+    struct {
+        bool enabled = false;
 
-            if (target.frame) {
-                position.startX = target.frame->bounds.x;
-                position.startY = target.frame->bounds.y;
-                size.startWidth = target.frame->bounds.width;
-                size.startHeight = target.frame->bounds.height;
-            }
-            else if (target.shape) {
-                position.startX = static_cast<int>(target.shape->x);
-                position.startY = static_cast<int>(target.shape->y);
-                size.startWidth = target.shape->width;
-                size.startHeight = target.shape->height;
-            }
+        float startX = 1;
+        float startY = 1;
 
-            duration.elapsed = 0;
-            previousTime = std::chrono::steady_clock::now();
-            state.playing = true;
-        }
+        float endX = 1;
+        float endY = 1;
+    } scale;
 
-        void stop() {
-            state.playing = false;
-        }
+    struct {
+        bool enabled = false;
 
-        void pause(unsigned int milliseconds) {
-            state.playing = false;
-            pauseUntil = std::chrono::steady_clock::now()
-                + std::chrono::milliseconds(milliseconds);
-        }
+        float start = 1;
+        float end = 1;
+    } opacity;
 
-        bool isPaused() const {
-            return std::chrono::steady_clock::now() < pauseUntil;
-        }
+    struct {
+        bool enabled = false;
 
-        void update() override {
-            if (isPaused()) return;
+        std::uint32_t start = Color::RGB_WHITE;
+        std::uint32_t end = Color::RGB_WHITE;
+    } color;
 
-            if (!state.enabled || !state.playing)
-                return;
+    struct {
+        bool enabled = false;
 
-            auto now = std::chrono::steady_clock::now();
+        float start = 0;
+        float end = 0;
+    } cornerRadius;
 
-            auto deltaTime =
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    now - previousTime
-                ).count();
+    struct {
+        bool enabled = false;
 
-            previousTime = now;
+        unsigned int start = 18;
+        unsigned int end = 18;
+    } textSize;
 
-            if (deltaTime > 0)
-                duration.elapsed += static_cast<unsigned int>(deltaTime);
+    struct {
+        bool enabled = false;
 
-            const double progress = duration.duration > 0
-                ? std::clamp(
-                    static_cast<double>(duration.elapsed) /
-                        static_cast<double>(duration.duration),
-                    0.0, 1.0
-                )
-                : 1.0;
+        bool start = true;
+        bool end = true;
+    } visibility;
 
-            // Interpolate in double so unsigned values do not wrap around
-            // when the end value is smaller than the start value.
-            const auto lerpInt = [progress](int start, int end) -> int {
-                const double value =
-                    static_cast<double>(start) +
-                    (static_cast<double>(end) - start) * progress;
+    struct {
+        bool enabled = false;
 
-                return static_cast<int>(std::clamp(
-                    value,
-                    static_cast<double>(std::numeric_limits<int>::min()),
-                    static_cast<double>(std::numeric_limits<int>::max())
-                ));
-            };
+        bool start = true;
+        bool end = true;
+    } enabled;
 
-            const auto lerpUInt = [progress](
-                unsigned int start, unsigned int end
-            ) -> unsigned int {
-                const double value =
-                    static_cast<double>(start) +
-                    (static_cast<double>(end) - start) * progress;
-
-                return static_cast<unsigned int>(std::clamp(
-                    value,
-                    0.0,
-                    static_cast<double>(
-                        std::numeric_limits<unsigned int>::max()
-                    )
-                ));
-            };
-
-            const int x = lerpInt(position.startX, position.endX);
-            const int y = lerpInt(position.startY, position.endY);
-
-            const unsigned int width =
-                lerpUInt(size.startWidth, size.endWidth);
-            const unsigned int height =
-                lerpUInt(size.startHeight, size.endHeight);
-
-            if (target.frame) {
-
-                target.frame->bounds.x = x;
-                target.frame->bounds.y = y;
-                target.frame->bounds.width = width;
-                target.frame->bounds.height = height;
-            }
-
-            if (target.shape && !target.frame) {
-
-                target.shape->x = static_cast<unsigned int>(
-                    std::max(0, x)
-                );
-                target.shape->y = static_cast<unsigned int>(
-                    std::max(0, y)
-                );
-                target.shape->width = width;
-                target.shape->height = height;
-            }
-
-            if (progress >= 1.0) {
-
-                if (state.loop) {
-                    std::swap(position.startX, position.endX);
-                    std::swap(position.startY, position.endY);
-
-                    std::swap(size.startWidth, size.endWidth);
-                    std::swap(size.startHeight, size.endHeight);
-
-                    duration.elapsed = 0;
-                    previousTime = now;
-                } else {
-                    state.playing = false;
-                }
-            }
-        }
-    };
+    unsigned int duration = 1000;
+    bool loop = false;
+};
 
 } // namespace Pixel::UI

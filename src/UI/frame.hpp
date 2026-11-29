@@ -3,10 +3,12 @@
 #include "button.hpp"
 #include "../obj/obj.hpp"
 #include "../obj/text.hpp"
+#include "../lifetime.hpp"
+#include "../transform.hpp"
 
 namespace Pixel::UI {
 
-struct Frame : Drawable {
+struct Frame : Drawable, public Pixel::LifetimeToken {
 
     struct Metadata {
         std::string name;
@@ -38,11 +40,16 @@ struct Frame : Drawable {
 
     } content;
 
+    Pixel::Rotation rotation;
+    Pixel::Scale scale;
+    float opacity = 1.0f;
+    float cornerRadius = 0.0f;
+
     Frame(Window& window) {
         window.addObject(this);
     }
 
-    void update(Window& window) override {
+    void update(Window&) override {
 
         if (!state.visible || !state.enabled)
             return;
@@ -55,8 +62,12 @@ struct Frame : Drawable {
         }
 
         if (content.shape) {
-            content.shape->x = bounds.x;
-            content.shape->y = bounds.y;
+            content.shape->x = static_cast<unsigned int>(
+                std::max(0, bounds.x)
+            );
+            content.shape->y = static_cast<unsigned int>(
+                std::max(0, bounds.y)
+            );
             content.shape->width = bounds.width;
             content.shape->height = bounds.height;
         }

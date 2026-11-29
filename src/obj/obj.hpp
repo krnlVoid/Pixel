@@ -3,6 +3,8 @@
 
 #include "../../include/help.hpp"
 #include "../IO/screen.hpp"
+#include "../lifetime.hpp"
+#include "../transform.hpp"
 
 #include <array>
 #include <algorithm>
@@ -61,7 +63,7 @@ struct Object {
 // SHAPE
 // ============================================================
 
-struct Shape {
+struct Shape : public Pixel::LifetimeToken {
 
     // Standard
     unsigned int x = 0;
@@ -99,6 +101,11 @@ struct Shape {
 
     // Default deformation influence
     unsigned int circleInfluence = 30;
+
+    // Additional animatable properties (prepared for rendering)
+    Pixel::Rotation rotation;
+    Pixel::Scale scale;
+    float opacity = 1.0f;
 };
 
 // ============================================================

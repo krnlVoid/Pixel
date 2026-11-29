@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace Pixel::UI {
@@ -14,17 +16,18 @@ namespace Pixel::UI {
 struct Animatable {
     virtual ~Animatable() = default;
     virtual void update() = 0;
+    virtual bool finished() const { return false; }
 };
 
 struct Drawable {
     virtual void draw(class Window& window) = 0;
-    virtual void update(class Window& window) {}
+    virtual void update(class Window&) {}
     virtual ~Drawable() = default;
 };
 
 struct Window {
-    int width;
-    int height;
+    const int width;
+    const int height;
 
     std::uint32_t bgColor = 0xFF202020;
 
@@ -33,6 +36,8 @@ struct Window {
     SDL_Window* sdlWindow = nullptr;
     SDL_Renderer* renderer = nullptr;
     SDL_Texture* texture = nullptr;
+
+    std::string name = "Pixel";
 
     bool initialized = false;
     bool running = false;
@@ -52,17 +57,11 @@ struct Window {
     {
     }
 
-    std::vector<Animatable*> animations;
+    std::vector<std::unique_ptr<Animatable>> animations;
 
-    void addAnimation(Animatable* animation) {
-        if (!animation)
-            return;
-
-        if (std::find(animations.begin(), animations.end(), animation) !=
-            animations.end())
-            return;
-
-        animations.push_back(animation);
+    void addAnimation(std::unique_ptr<Animatable> animation) {
+        if (animation)
+            animations.push_back(std::move(animation));
     }
 
     bool init() {
@@ -75,12 +74,19 @@ struct Window {
         return true;
     }
 
+    void setName(const std::string& newName) {
+        name = newName;
+
+        if (sdlWindow)
+            SDL_SetWindowTitle(sdlWindow, name.c_str());
+    }
+
     bool create() {
         if (!initialized && !init())
             return false;
 
         sdlWindow = SDL_CreateWindow(
-            "Pixel",
+            name.c_str(),
             SDL_WINDOWPOS_CENTERED,
             SDL_WINDOWPOS_CENTERED,
             width,
@@ -185,10 +191,21 @@ struct Window {
         for (auto* object : objects)
             object->update(*this);
 
-        for (auto* animation : animations) {
+        for (auto& animation : animations) {
             if (animation)
                 animation->update();
         }
+
+        animations.erase(
+            std::remove_if(
+                animations.begin(),
+                animations.end(),
+                [](const std::unique_ptr<Animatable>& animation) {
+                    return !animation || animation->finished();
+                }
+            ),
+            animations.end()
+        );
     }
 
     void render() {
@@ -210,6 +227,10 @@ struct Window {
 
     void close() {
         running = false;
+
+        // Animations may point to objects that are destroyed before
+        // the window, so release them first.
+        animations.clear();
 
         if (texture) SDL_DestroyTexture(texture);
         if (renderer) SDL_DestroyRenderer(renderer);

@@ -2,6 +2,8 @@
 
 #include "window.hpp"
 #include "../obj/text.hpp"
+#include "../lifetime.hpp"
+#include "../transform.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -11,7 +13,7 @@
 
 namespace Pixel::UI {
 
-struct Button : Drawable {
+struct Button : Drawable, public Pixel::LifetimeToken {
     inline static Window* activeWindow = nullptr;
 
     struct Metadata {
@@ -56,6 +58,10 @@ struct Button : Drawable {
     struct Action {
         std::function<void()> onClick;
     } action;
+
+    Pixel::Rotation rotation;
+    Pixel::Scale scale;
+    float opacity = 1.0f;
 
     Button() = default;
 
