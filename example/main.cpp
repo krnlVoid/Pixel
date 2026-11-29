@@ -36,7 +36,7 @@ int main() {
     frameAnim.rotation = {true, 0, 0, 0, 0, 0, 360};
     frameAnim.scale = {true, 1, 1, 1.5f, 1.5f};
     frameAnim.opacity = {true, 0.0f, 1.0f};
-    frameAnim.duration = 2500;
+    frameAnim.duration = 5000*2;
     frameAnim.loop = true;
 
     run << frame << frameAnim;
@@ -48,6 +48,7 @@ int main() {
     Pixel::UI::Button button;
     button.metadata.name = "Klick";
     button.style.rounded = true;
+    button.style.smooth  = true;
     button.text.center = true;
     button.bounds = {40, 140, 160, 50};
     button.create(window);
@@ -63,17 +64,19 @@ int main() {
     buttonAnim.rotation = {true, 0, 0, 0, 0, 0, 90};
     buttonAnim.scale = {true, 1, 1, 2.0f, 2.0f};
     buttonAnim.opacity = {true, 0.3f, 1.0f};
-    buttonAnim.duration = 2000;
+    buttonAnim.duration = 6000;
     buttonAnim.loop = true;
 
     run << button << buttonAnim;
 
     // --------------------------------------------------------
-    // SHAPE (in einem Frame, damit sie gezeichnet wird)
+    // SHAPE 
     // --------------------------------------------------------
 
     Pixel::OBJ::Shape shape;
     shape.color = Color::RGB_YELLOW;
+    shape.isFilled = true;
+    shape.smooth = true;
 
     Pixel::UI::Frame shapeFrame(window);
     shapeFrame.bounds = {40, 240, 100, 100};

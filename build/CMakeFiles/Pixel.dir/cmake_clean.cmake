@@ -1,5 +1,4 @@
 file(REMOVE_RECURSE
-  "CMakeFiles/Pixel.dir/link.d"
   "CMakeFiles/Pixel.dir/example/main.cpp.o"
   "CMakeFiles/Pixel.dir/example/main.cpp.o.d"
   "Pixel"

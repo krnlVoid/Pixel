@@ -1,7 +1,14 @@
 // include 
 #include "obj.hpp"
+#include "../transformed.hpp"
 
 namespace Pixel::OBJ {
+
+enum class ShapeType {
+    rectangle,
+    circle,
+    rounded
+};
 
 template <typename Target>
 inline bool rounded(
@@ -387,6 +394,53 @@ inline bool rounded(
     }
 
     return true;
+}
+
+// -------------------------------------------------------------------------
+// DRAW
+// -------------------------------------------------------------------------
+
+// Type-erased dispatch for the common shape types. When the shape carries a
+// transform, all output is routed through a TransformedTarget so rotation,
+// scale and opacity actually reach the pixel buffer.
+template <typename Target>
+inline bool drawImpl(
+    Target& screen,
+    Shape& shape,
+    ShapeType type
+) {
+    switch (type) {
+
+        case ShapeType::rectangle:
+            return rectangle(screen, shape);
+
+        case ShapeType::circle:
+            return circle(screen, shape);
+
+        case ShapeType::rounded:
+            return rounded(screen, shape);
+    }
+
+    return false;
+}
+
+template <typename Target>
+inline bool draw(
+    Target& screen,
+    Shape& shape,
+    ShapeType type = ShapeType::rectangle
+) {
+    if (!screen.initialized)
+        return false;
+
+    const Pixel::Transform shapeTransform = shape.transform();
+
+    if (shapeTransform.active()) {
+        Pixel::TransformedTarget<Target> adapted(screen, shapeTransform);
+        return drawImpl(adapted, shape, type);
+    }
+
+    return drawImpl(screen, shape, type);
 }
 
 } // namespace Pixel::OBJ

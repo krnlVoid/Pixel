@@ -4,6 +4,7 @@
 #include "../obj/text.hpp"
 #include "../lifetime.hpp"
 #include "../transform.hpp"
+#include "../transformed.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -63,6 +64,23 @@ struct Button : Drawable, public Pixel::LifetimeToken {
     Pixel::Scale scale;
     float opacity = 1.0f;
 
+    Pixel::Transform transform() const {
+        Pixel::Transform result;
+
+        result.rotation = rotation;
+        result.scale = scale;
+        result.opacity = opacity;
+
+        result.pivotX =
+            static_cast<float>(bounds.x) +
+            static_cast<float>(bounds.width) / 2.0f;
+        result.pivotY =
+            static_cast<float>(bounds.y) +
+            static_cast<float>(bounds.height) / 2.0f;
+
+        return result;
+    }
+
     Button() = default;
 
     static void setWindow(Window& window) {
@@ -81,6 +99,24 @@ struct Button : Drawable, public Pixel::LifetimeToken {
         boundWindow_ = &window;
         activeWindow = &window;
         return window.addObject(this);
+    }
+
+    // Independent copy of all settings. The clone is not registered with
+    // a window and gets a fresh lifetime token; call create() on it.
+    std::unique_ptr<Button> clone() const {
+        auto copy = std::make_unique<Button>();
+
+        copy->metadata = metadata;
+        copy->bounds = bounds;
+        copy->text = text;
+        copy->style = style;
+        copy->state = state;
+        copy->action = action;
+        copy->rotation = rotation;
+        copy->scale = scale;
+        copy->opacity = opacity;
+
+        return copy;
     }
 
     void update(Window& window) override {
@@ -123,6 +159,21 @@ struct Button : Drawable, public Pixel::LifetimeToken {
         if (!state.visible)
             return;
 
+        const Pixel::Transform buttonTransform = transform();
+
+        if (buttonTransform.active()) {
+            Pixel::TransformedTarget<Window> adapted(
+                window, buttonTransform
+            );
+            drawImpl(adapted);
+            return;
+        }
+
+        drawImpl(window);
+    }
+
+    template <typename Target>
+    void drawImpl(Target& screen) {
         std::uint32_t drawColor = style.color;
         if (!state.enabled)
             drawColor = style.disabledColor;
@@ -157,16 +208,16 @@ struct Button : Drawable, public Pixel::LifetimeToken {
                 {right, bottom, radius},
                 {left, bottom, radius}
             };
-            OBJ::rounded(window, buttonShape);
+            OBJ::rounded(screen, buttonShape);
         } else {
             const std::int64_t left = std::max<std::int64_t>(0, bounds.x);
             const std::int64_t top = std::max<std::int64_t>(0, bounds.y);
             const std::int64_t right = std::min<std::int64_t>(
-                window.width,
+                screen.width,
                 static_cast<std::int64_t>(bounds.x) + bounds.width
             );
             const std::int64_t bottom = std::min<std::int64_t>(
-                window.height,
+                screen.height,
                 static_cast<std::int64_t>(bounds.y) + bounds.height
             );
 
@@ -177,7 +228,7 @@ struct Button : Drawable, public Pixel::LifetimeToken {
                     static_cast<unsigned int>(right - left);
                 buttonShape.height =
                     static_cast<unsigned int>(bottom - top);
-                OBJ::rectangle(window, buttonShape, drawColor);
+                OBJ::rectangle(screen, buttonShape, drawColor);
             }
         }
 
@@ -243,7 +294,7 @@ struct Button : Drawable, public Pixel::LifetimeToken {
                 ? text.color
                 : text.disabledColor;
 
-            runtime.label->draw(window);
+            runtime.label->draw(screen);
         }
     }
 private:

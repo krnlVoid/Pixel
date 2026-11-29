@@ -8,11 +8,11 @@ namespace Pixel::IO {
 
     std::vector<OBJ::Object> objects;
 
-    void addPixel(unsigned int x, unsigned int y, uint32_t color) {
+    inline void addPixel(unsigned int x, unsigned int y, uint32_t color) {
         objects.push_back({x, y, color});
     }
 
-    bool render(_Screen::Screen_& screen) {
+    inline bool render(_Screen::Screen_& screen) {
         if (!screen.initialized)
             return false;
 
@@ -33,7 +33,7 @@ namespace Pixel::IO {
         return true;
     }
 
-    void clear() {
+    inline void clear() {
         objects.clear();
     }
 

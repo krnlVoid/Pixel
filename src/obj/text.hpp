@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 
 namespace Pixel::OBJ {
 
@@ -41,6 +42,11 @@ private:
     FT_Face face_ = nullptr;
     std::string fontPath_;
 
+    // Pixel size currently applied to face_. FT_Set_Pixel_Sizes() is
+    // comparatively expensive, so it is only called when size actually
+    // differs from this value.
+    unsigned int appliedSize_ = 0;
+
 public:
     int x = 0;
     int y = 0;
@@ -64,6 +70,20 @@ public:
 
     Text(Text&&) = delete;
     Text& operator=(Text&&) = delete;
+
+    // Independent copy with its own FreeType face. The font path is
+    // reopened so both objects own their faces independently.
+    std::unique_ptr<Text> clone() const {
+        auto copy = std::make_unique<Text>(x, y, value);
+
+        copy->color = color;
+        copy->size = size;
+
+        if (!fontPath_.empty())
+            copy->setFont(fontPath_);
+
+        return copy;
+    }
 
     bool isReady() const {
         return face_ != nullptr;
@@ -118,6 +138,7 @@ public:
 
         face_ = newFace;
         fontPath_ = path;
+        appliedSize_ = size;
 
         return true;
     }
@@ -126,19 +147,25 @@ public:
         if (!face_ || pixelSize == 0)
             return false;
 
+        if (appliedSize_ == pixelSize) {
+            size = pixelSize;
+            return true;
+        }
+
         if (FT_Set_Pixel_Sizes(face_, 0, pixelSize))
             return false;
 
         size = pixelSize;
+        appliedSize_ = pixelSize;
         return true;
     }
 
     template <typename Target>
     bool draw(Target& screen) {
-        if (!screen.initialized || !face_ || size == 0)
+        if (!screen.initialized)
             return false;
 
-        if (FT_Set_Pixel_Sizes(face_, 0, size))
+        if (!ensureSize())
             return false;
 
         const int lineHeight = std::max(
@@ -283,10 +310,7 @@ public:
     }
 
     bool getVerticalMetrics(int& ascender, int& descender) {
-        if (!face_ || size == 0)
-            return false;
-
-        if (FT_Set_Pixel_Sizes(face_, 0, size))
+        if (!ensureSize())
             return false;
 
         ascender = static_cast<int>(
@@ -301,10 +325,7 @@ public:
     }
 
     int getWidth() {
-        if (!face_ || size == 0)
-            return 0;
-
-        if (FT_Set_Pixel_Sizes(face_, 0, size))
+        if (!ensureSize())
             return 0;
 
         int penX = 0;
@@ -368,6 +389,23 @@ public:
 
 private:
 
+    // Applies size to the face only when it changed. Public code may assign
+    // size directly, so we compare against the value actually applied to the
+    // FreeType face rather than tracking setter calls.
+    bool ensureSize() {
+        if (!face_ || size == 0)
+            return false;
+
+        if (appliedSize_ == size)
+            return true;
+
+        if (FT_Set_Pixel_Sizes(face_, 0, size))
+            return false;
+
+        appliedSize_ = size;
+        return true;
+    }
+
     void initialize() {
         if (!runtime().library)
             return;
@@ -384,6 +422,8 @@ private:
             FT_Done_Face(face_);
             face_ = nullptr;
         }
+
+        appliedSize_ = 0;
     }
 
     static bool findFont(

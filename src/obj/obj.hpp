@@ -106,6 +106,34 @@ struct Shape : public Pixel::LifetimeToken {
     Pixel::Rotation rotation;
     Pixel::Scale scale;
     float opacity = 1.0f;
+
+    Pixel::Transform transform() const {
+        Pixel::Transform result;
+
+        result.rotation = rotation;
+        result.scale = scale;
+        result.opacity = opacity;
+
+        if (!bodyCorner.empty()) {
+            float sumX = 0.0f;
+            float sumY = 0.0f;
+
+            for (const auto& point : bodyCorner) {
+                sumX += point.x;
+                sumY += point.y;
+            }
+
+            result.pivotX = sumX / static_cast<float>(bodyCorner.size());
+            result.pivotY = sumY / static_cast<float>(bodyCorner.size());
+        } else {
+            result.pivotX =
+                static_cast<float>(x) + static_cast<float>(width) / 2.0f;
+            result.pivotY =
+                static_cast<float>(y) + static_cast<float>(height) / 2.0f;
+        }
+
+        return result;
+    }
 };
 
 // ============================================================
