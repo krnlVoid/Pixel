@@ -1,3 +1,0 @@
-/home/elias/Schreibtisch/Pixel/build/CMakeFiles/Pixel.dir
-/home/elias/Schreibtisch/Pixel/build/CMakeFiles/edit_cache.dir
-/home/elias/Schreibtisch/Pixel/build/CMakeFiles/rebuild_cache.dir
