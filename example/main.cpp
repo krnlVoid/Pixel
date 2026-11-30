@@ -2,10 +2,15 @@
 #include "../include/pixel.hpp"
 #include "../include/color.hpp"
 
+#include <chrono>
+#include <thread>
+
 // The shell is header-only: call Pixel::Shell::sh() / _sh() from any main.cpp.
 
 int main() {
-    Pixel::Shell::sh();
+    Pixel::Shell::_sh(Pixel::Shell::ShellMode::STREAMS);
+
+    return 0;
 
     Pixel::UI::Window window(800, 600);
 
@@ -21,19 +26,103 @@ int main() {
     // Bundled in fonts/; DejaVu Sans is used automatically if one is missing.
     Pixel::OBJ::Text::setDefaultFont(Pixel::OBJ::FontPreset::Inter);
 
+    // --------------------------------------------------------
+    // POLYGON - the same Shape/Frame/Animation path as all others
+    // --------------------------------------------------------
+
+    // Small yellow star: the shape is built directly from polygon points.
+    Pixel::OBJ::Polygon star;
+    star.style.color = Color::RGBA_YELLOW;
+    star.style.isFilled = true;
+    star.style.smooth = true;
+    star.style.smoothResize = true;
+    star.bounds.x = 102;
+    star.bounds.y = 112;
+    star.bounds.width = 76;
+    star.bounds.height = 76;
+
+    for (int i = 0; i < 5; ++i) {
+        const Dezimal outerAngle =
+            Dezimal(-90 + i * 72) * DEG_TO_RAD;
+        const Dezimal innerAngle =
+            outerAngle + Dezimal(36) * DEG_TO_RAD;
+
+        star.add(
+            Dezimal("0.5") + cos(outerAngle) * Dezimal("0.5"),
+            Dezimal("0.5") + sin(outerAngle) * Dezimal("0.5")
+        );
+        star.add(
+            Dezimal("0.5") + cos(innerAngle) * Dezimal("0.2"),
+            Dezimal("0.5") + sin(innerAngle) * Dezimal("0.2")
+        );
+    }
+
+    Pixel::UI::Frame starFrame(window);
+    starFrame.geometry = {102, 112, 76, 76};
+    starFrame.content.shape = &star;
+    starFrame.content.shapeType =
+        Pixel::UI::Frame::Content::ShapeType::polygon;
+
+    Pixel::UI::Animation starAnim;
+    starAnim.rotation = {true, 0, 0, 0, 0, 0, -360};
+    starAnim.timing.duration = 5000;
+    starAnim.timing.loop = true;
+
+    Pixel::OBJ::Polygon polygon;
+    polygon.style.color = Color::RGBA_CYAN;
+    polygon.style.isFilled = true;
+    polygon.style.smooth = true;
+    polygon.style.smoothResize = true;
+    polygon.regular(8, 620.0f, 150.0f, 70.0f, -112.5f); // Stoppschild-Oktagon
+
+    Pixel::UI::Frame polygonFrame(window);
+    polygonFrame.geometry = {550, 80, 140, 140};
+    polygonFrame.content.shape = &polygon;
+    polygonFrame.content.shapeType =
+        Pixel::UI::Frame::Content::ShapeType::polygon;
+
+    Pixel::UI::Animation polygonAnim;
+    polygonAnim.position = {true, 550, 80, 620, 300};
+    polygonAnim.size = {true, 140, 140, 180, 180};
+    polygonAnim.color = {true, Color::RGBA_CYAN, Color::RGBA_BLUE};
+    polygonAnim.rotation = {true, 0, 0, 0, 0, 0, 360};
+    polygonAnim.scale = {true, 1, 1, 1.5f, 1.5f};
+    polygonAnim.opacity = {true, 1.0f, 0.3f};
+    polygonAnim.timing.duration = 4000;
+    polygonAnim.timing.loop = true;
+
+    Pixel::OBJ::Text polygonLabel(
+        0, 0, "POLYGON", Pixel::OBJ::FontPreset::Inter
+    );
+    polygonLabel.style.color = Color::RGBA_WHITE;
+    polygonLabel.style.size = 20;
+
+    // Attached to the animated shape itself. Moving, resizing, rotating or
+    // scaling the host now carries the label with it; no second frame needed.
+    Pixel::Bind::Placement polygonLabelPlace;
+    polygonLabelPlace.anchorX = Dezimal("0.5");
+    polygonLabelPlace.anchorY = Dezimal("0.5");
+    polygonLabelPlace.offsetY = -2;
+    polygonLabelPlace.zOrder = 3;
+    if (!polygon.attach(polygonLabel, polygonLabelPlace))
+        return EXIT_FAILURE;
+
     Pixel::UI::Run run(window);
+
+    run << star << starAnim;
+    run << polygon << polygonAnim;
 
     // --------------------------------------------------------
     // FRAME + TEXT
     // --------------------------------------------------------
 
     Pixel::OBJ::Text text(
-        0, 0, "Hällo Pixel — UTF-8", Pixel::OBJ::FontPreset::Inter
+        0, 0, "Hello Pixel — UTF-8", Pixel::OBJ::FontPreset::Inter
     );
-    text.color = Color::RGBA_WHITE;
+    text.style.color = Color::RGBA_WHITE;
 
     Pixel::UI::Frame frame(window);
-    frame.bounds = {40, 40, 200, 60};
+    frame.geometry = {40, 40, 200, 60};
     frame.content.text = &text;
 
     Pixel::UI::Animation frameAnim;
@@ -46,8 +135,8 @@ int main() {
     frameAnim.rotation = {true, 0, 0, 0, 0, 0, 360};
     frameAnim.scale = {true, 1, 1, 1.5f, 1.5f};
     frameAnim.opacity = {true, 0.0f, 1.0f};
-    frameAnim.duration = 5000;
-    frameAnim.loop = true;
+    frameAnim.timing.duration = 5000;
+    frameAnim.timing.loop = true;
 
     run << frame << frameAnim;
 
@@ -59,9 +148,10 @@ int main() {
     button.metadata.name = "Klick";
     button.style.rounded = true;
     button.style.smooth  = true;
+    button.config.smoothResize  = true;
     button.text.center = true;
     button.text.font = Pixel::OBJ::FontPreset::JetBrainsMono;
-    button.bounds = {40, 140, 160, 50};
+    button.geometry = {40, 140, 160, 50};
     button.create(window);
     button.action.onClick = []() {
         std::cout << "Button clicked!\n";
@@ -78,8 +168,8 @@ int main() {
     buttonAnim.rotation = {true, 0, 0, 0, 0, 0, 90};
     buttonAnim.scale = {true, 1, 1, 2.0f, 2.0f};
     buttonAnim.opacity = {true, 0.3f, 1.0f};
-    buttonAnim.duration = 6000;
-    buttonAnim.loop = true;
+    buttonAnim.timing.duration = 6000;
+    buttonAnim.timing.loop = true;
 
     run << button << buttonAnim;
 
@@ -88,12 +178,13 @@ int main() {
     // --------------------------------------------------------
 
     Pixel::OBJ::Shape shape;
-    shape.color = Color::RGBA_YELLOW;
-    shape.isFilled = true;
-    shape.smooth = true;
+    shape.style.color = Color::RGBA_YELLOW;
+    shape.style.isFilled = true;
+    shape.style.smooth = true;
+    shape.style.smoothResize = true;
 
     Pixel::UI::Frame shapeFrame(window);
-    shapeFrame.bounds = {40, 240, 100, 100};
+    shapeFrame.geometry = {40, 240, 100, 100};
     shapeFrame.content.shape = &shape;
 
     Pixel::UI::Animation shapeAnim;
@@ -104,8 +195,8 @@ int main() {
     shapeAnim.rotation = {true, 0, 0, 0, 0, 0, 180};
     shapeAnim.scale = {true, 1, 1, 2.0f, 2.0f};
     shapeAnim.opacity = {true, 1.0f, 0.2f};
-    shapeAnim.duration = 3000;
-    shapeAnim.loop = true;
+    shapeAnim.timing.duration = 3000;
+    shapeAnim.timing.loop = true;
 
     run << shape << shapeAnim;
 
@@ -116,11 +207,11 @@ int main() {
     Pixel::OBJ::Text clickText(
         648, 556, "GOOD DAY", Pixel::OBJ::FontPreset::Inter
     );
-    clickText.color = Color::RGBA_WHITE;
-    clickText.size = 18;
+    clickText.style.color = Color::RGBA_WHITE;
+    clickText.style.size = 18;
 
     Pixel::UI::Frame clickFrame(window);
-    clickFrame.bounds = {640, 550, 140, 32};
+    clickFrame.geometry = {640, 550, 140, 32};
     clickFrame.content.text = &clickText;
 
     Pixel::UI::Button clickArea;
@@ -128,32 +219,36 @@ int main() {
     clickArea.metadata.name.clear();
     clickArea.text.text.clear();
     clickArea.text.size = 0;
-    clickArea.bounds.x = clickFrame.bounds.x;
-    clickArea.bounds.y = clickFrame.bounds.y;
-    clickArea.bounds.width = clickFrame.bounds.width;
-    clickArea.bounds.height = clickFrame.bounds.height;
-    clickArea.opacity = 0.0f;
+    clickArea.geometry.x = clickFrame.geometry.x;
+    clickArea.geometry.y = clickFrame.geometry.y;
+    clickArea.geometry.width = clickFrame.geometry.width;
+    clickArea.geometry.height = clickFrame.geometry.height;
+    clickArea.motion.opacity = 0.0f;
     clickArea.action.onClick = []() {
         std::cout << "Clickable text clicked!\n";
     };
     clickArea.create(window);
 
-    // Without pacing the loop would run as fast as the CPU allows and burn
-    // 100 % even when there is nothing new to show.
-    constexpr Uint32 targetFrameMs = 1000 / 60;
+    // Pace at exactly 60 fps. Integer 1000 / 60 == 16 would run at
+    // roughly 62.5 fps, so keep the fractional part (U20).
+    constexpr auto frameTime = std::chrono::microseconds(1000000 / 60);
+    auto nextFrame = std::chrono::steady_clock::now();
 
-    while (window.running) {
-        const Uint32 frameStart = SDL_GetTicks();
-
+    while (window.state.running) {
         window.update();
         window.render();
 
-        const Uint32 spent = SDL_GetTicks() - frameStart;
+        nextFrame += frameTime;
+        const auto now = std::chrono::steady_clock::now();
 
-        if (spent < targetFrameMs)
-            SDL_Delay(targetFrameMs - spent);
+        if (nextFrame > now)
+            std::this_thread::sleep_for(nextFrame - now);
+        else
+            nextFrame = now; // a slow frame must not build up debt
     }
-
     window.close();
+
+    // Pixel::Shell::sh();
+
     return EXIT_SUCCESS;
 }

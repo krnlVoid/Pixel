@@ -83,7 +83,7 @@ int main() {
                 Pixel::Shell::Detail::tokenize(script),
                 script
             );
-            return parser.parse().statements.size();
+            return parser.parse().content.statements.size();
         }
     );
 
@@ -94,7 +94,7 @@ int main() {
             Session session;
             session.submit("$speed = 60");
             const SubmitResult result = session.submit(script);
-            return result == SubmitResult::Executed ? session.output.size() : 0;
+            return result == SubmitResult::Executed ? session.io.output.size() : 0;
         }
     );
 
@@ -104,7 +104,7 @@ int main() {
         [&]() -> std::uint64_t {
             Session session;
             const SubmitResult result = session.submit("help commands");
-            return result == SubmitResult::Executed ? session.output.size() : 0;
+            return result == SubmitResult::Executed ? session.io.output.size() : 0;
         }
     );
 
@@ -114,7 +114,7 @@ int main() {
         [&]() -> std::uint64_t {
             Session session;
             const SubmitResult result = session.submit("/bin/echo bench");
-            return result == SubmitResult::Executed ? session.output.size() : 0;
+            return result == SubmitResult::Executed ? session.io.output.size() : 0;
         },
         3
     );
@@ -126,7 +126,7 @@ int main() {
             Session session;
             const SubmitResult result =
                 session.submit("printf 'bench\\n' | grep bench");
-            return result == SubmitResult::Executed ? session.output.size() : 0;
+            return result == SubmitResult::Executed ? session.io.output.size() : 0;
         },
         3
     );

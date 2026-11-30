@@ -4,26 +4,54 @@
 
 // include
 #include "../../include/help.hpp"
+#include "../render_scale.hpp"
+#include "control.hpp"
 
 #include <vector>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <iostream>
 #include <algorithm>
+#include <utility>
 
 namespace _Screen {
 
 class Init;
 
-struct Screen_ {
-    unsigned int width = 0;
-    unsigned int height = 0;
-    unsigned int bitsPerPixel = 0;
+inline std::uint32_t opaqueScreenColor(std::uint32_t color) {
+    return (color >> 24) == 0 ? (color | 0xFF000000u) : color;
+}
 
-    bool initialized = false;
-    bool isDISPLAY_TTY = true;
+struct Screen_ {
+    // Internal render resolution. At renderScale 1 this is the framebuffer
+    // size; with supersampling it is output * scale.
+    struct Geometry {
+        unsigned int width = 0;
+        unsigned int height = 0;
+        unsigned int bitsPerPixel = 0;
+        unsigned int outputWidth = 0;
+        unsigned int outputHeight = 0;
+        Dezimal renderScale = 1;
+    } geometry;
+
+    struct Framebuffer {
+        std::uint32_t bgColor = 0xFF000000u;
+        std::vector<std::uint32_t> pixels;
+        bool dirty = true;
+    } framebuffer;
+
+    struct State {
+        bool initialized = false;
+        bool isDISPLAY_TTY = true;
+        unsigned long long frames = 0;
+    } state;
+
+    struct Identity {
+        std::string controlId;
+    } identity;
 
     Screen_();
     ~Screen_();
@@ -45,48 +73,221 @@ struct Screen_ {
 
     bool clear(uint32_t color);
 
+    // Supersampling: draw into a larger CPU buffer and present it downsampled
+    // onto the real framebuffer. Default 1 keeps the old direct-write path.
+    bool setRenderScale(const Dezimal& value);
+    const Dezimal& renderScale() const { return geometry.renderScale; }
+
+    unsigned int outputWidth() const { return geometry.outputWidth; }
+    unsigned int outputHeight() const { return geometry.outputHeight; }
+
+    bool usesInternalBuffer() const {
+        return geometry.renderScale.toDouble() != 1.0;
+    }
+
+    void invalidate() { framebuffer.dirty = true; }
+    void setBgColor(uint32_t color) {
+        framebuffer.bgColor = opaqueScreenColor(color);
+        invalidate();
+    }
+
+    // Re-rasterises only when the internal buffer changed. At scale 1 the
+    // framebuffer was already written directly, so this is a no-op.
+    bool present();
+
+    std::vector<std::uint32_t> resolveToOutput() const;
+    bool getOutputPixel(
+        unsigned int x, unsigned int y, std::uint32_t& color
+    ) const;
+
+    // Structured API: grouped entry points for the screen object. Definitions
+    // are in structured_api.hpp; data is grouped in geometry/framebuffer/state.
+    struct Lifecycle {
+        static bool init(Screen_& screen);
+    };
+
+    struct View {
+        static bool setRenderScale(Screen_& screen, const Dezimal& scale);
+        static Dezimal renderScale(const Screen_& screen);
+        static unsigned int outputWidth(const Screen_& screen);
+        static unsigned int outputHeight(const Screen_& screen);
+        static std::pair<unsigned int, unsigned int> outputSize(
+            const Screen_& screen
+        );
+        static bool usesInternalBuffer(const Screen_& screen);
+        static bool present(Screen_& screen);
+    };
+
+    struct Pixels {
+        static bool set(
+            Screen_& screen, unsigned int x, unsigned int y, uint32_t color
+        );
+        static bool get(
+            Screen_& screen, unsigned int x, unsigned int y, uint32_t& color
+        );
+        static bool clear(Screen_& screen, uint32_t color);
+        static bool outputPixel(
+            const Screen_& screen,
+            unsigned int x, unsigned int y, uint32_t& color
+        );
+    };
+
 private:
-    std::unique_ptr<Init> initializer_;
+    friend class Init;
+
+    struct Device {
+        std::unique_ptr<Init> initializer;
+    } device;
 };
 
 
 class Init {
 public:
 
-    Init(Screen_& _sinfo) {
-        _sinfo.initialized = false;
+    explicit Init(Screen_& screen) : screen_(screen) {
+        screen_.state.initialized = false;
 
         if (!frameBuffer.init())
             return;
 
-        _sinfo.width = frameBuffer.width();
-        _sinfo.height = frameBuffer.height();
-        _sinfo.bitsPerPixel = frameBuffer.bitsPerPixel();
+        screen_.geometry.outputWidth = frameBuffer.width();
+        screen_.geometry.outputHeight = frameBuffer.height();
+        screen_.geometry.bitsPerPixel = frameBuffer.bitsPerPixel();
 
-        _sinfo.initialized = true;
+        if (!applyScale(screen_.geometry.renderScale))
+            return;
+
+        screen_.state.initialized = true;
+    }
+
+    bool applyScale(const Dezimal& value) {
+        if (frameBuffer.width() == 0 || frameBuffer.height() == 0)
+            return false;
+
+        screen_.geometry.outputWidth = frameBuffer.width();
+        screen_.geometry.outputHeight = frameBuffer.height();
+
+        const int internalWidth = Pixel::Detail::scaledDimension(
+            static_cast<int>(screen_.geometry.outputWidth), value
+        );
+        const int internalHeight = Pixel::Detail::scaledDimension(
+            static_cast<int>(screen_.geometry.outputHeight), value
+        );
+
+        if (internalWidth <= 0 || internalHeight <= 0)
+            return false;
+
+        screen_.geometry.width = static_cast<unsigned int>(internalWidth);
+        screen_.geometry.height = static_cast<unsigned int>(internalHeight);
+
+        if (screen_.usesInternalBuffer()) {
+            screen_.framebuffer.pixels.assign(
+                static_cast<std::size_t>(screen_.geometry.width) * screen_.geometry.height,
+                screen_.framebuffer.bgColor
+            );
+            screen_.framebuffer.dirty = true;
+        } else {
+            screen_.framebuffer.pixels.clear();
+            screen_.framebuffer.dirty = false;
+            frameBuffer.clear(screen_.framebuffer.bgColor);
+        }
+
+        return true;
+    }
+
+    bool setRenderScale(const Dezimal& value) {
+        if (!Pixel::Detail::validRenderScale(value))
+            return false;
+
+        if (value == screen_.geometry.renderScale)
+            return true;
+
+        // Keep the last frame visible before switching resolutions.
+        if (screen_.usesInternalBuffer() && !present())
+            return false;
+
+        screen_.geometry.renderScale = Pixel::Detail::clampRenderScale(value);
+        return applyScale(screen_.geometry.renderScale);
     }
 
     bool setPixel(
-        unsigned int _x,
-        unsigned int _y,
-        uint32_t _color
+        unsigned int x,
+        unsigned int y,
+        std::uint32_t color
     ) {
-        return frameBuffer.setPixel(_x, _y, _color);
+        if (!screen_.usesInternalBuffer())
+            return frameBuffer.setPixel(x, y, color);
+
+        if (x >= screen_.geometry.width || y >= screen_.geometry.height)
+            return true;
+
+        screen_.framebuffer.pixels[
+            static_cast<std::size_t>(y) * screen_.geometry.width + x
+        ] = opaqueScreenColor(color);
+        screen_.framebuffer.dirty = true;
+        return true;
     }
 
-    bool clear(uint32_t color) {
-        return frameBuffer.clear(color);
+    bool clear(std::uint32_t color) {
+        if (!screen_.usesInternalBuffer())
+            return frameBuffer.clear(color);
+
+        screen_.framebuffer.bgColor = opaqueScreenColor(color);
+        std::fill(screen_.framebuffer.pixels.begin(), screen_.framebuffer.pixels.end(),
+                  screen_.framebuffer.bgColor);
+        screen_.framebuffer.dirty = true;
+        return true;
     }
 
     bool getPixel(
-        unsigned int _x,
-        unsigned int _y,
-        uint32_t& _color
+        unsigned int x,
+        unsigned int y,
+        std::uint32_t& color
     ) {
-        return frameBuffer.getPixel(_x, _y, _color);
+        if (!screen_.usesInternalBuffer())
+            return frameBuffer.getPixel(x, y, color);
+
+        if (x >= screen_.geometry.width || y >= screen_.geometry.height)
+            return false;
+
+        color = screen_.framebuffer.pixels[
+            static_cast<std::size_t>(y) * screen_.geometry.width + x
+        ];
+        return true;
+    }
+
+    bool present() {
+        if (!screen_.state.initialized || !screen_.usesInternalBuffer())
+            return true;
+
+        if (!screen_.framebuffer.dirty)
+            return true;
+
+        const double scale = screen_.geometry.renderScale.toDouble();
+
+        for (unsigned int y = 0; y < screen_.geometry.outputHeight; ++y) {
+            for (unsigned int x = 0; x < screen_.geometry.outputWidth; ++x) {
+                const std::uint32_t color =
+                    Pixel::Detail::downsamplePixel(
+                        screen_.framebuffer.pixels.data(),
+                        screen_.geometry.width,
+                        screen_.geometry.height,
+                        x, y, scale
+                    );
+
+                if (!frameBuffer.setPixel(x, y, color))
+                    return false;
+            }
+        }
+
+        screen_.framebuffer.dirty = false;
+        ++screen_.state.frames;
+        return true;
     }
 
 private:
+
+    Screen_& screen_;
 
     struct FrameBuffer {
 
@@ -113,10 +314,7 @@ private:
         std::array<std::uint8_t, 256> redTo8_{};
         std::array<std::uint8_t, 256> greenTo8_{};
         std::array<std::uint8_t, 256> blueTo8_{};
-
-        std::uint32_t lastColor_ = 0;
-        std::uint32_t lastPacked_ = 0;
-        bool hasLastColor_ = false;
+        std::array<std::uint8_t, 256> alphaTo8_{};
 
 
         // ====================================================
@@ -168,25 +366,17 @@ private:
 
             reverse(screenInfo_.red, redTo8_);
             reverse(screenInfo_.green, greenTo8_);
-            reverse(screenInfo_.blue, blueTo8_);
-
-            hasLastColor_ = false;
+            reverse(screenInfo_.transp, alphaTo8_);
         }
 
-        std::uint32_t packColor(std::uint32_t color) {
-            if (hasLastColor_ && color == lastColor_)
-                return lastPacked_;
-
-            const std::uint32_t packed =
+        // No cache: one FrameBuffer instance may be shared by several
+        // threads, and an unsynchronized "last color" slot is a data race.
+        std::uint32_t packColor(std::uint32_t color) const {
+            return
                 redLUT_[(color >> 16) & 0xFFu] |
                 greenLUT_[(color >> 8) & 0xFFu] |
                 blueLUT_[color & 0xFFu] |
                 alphaLUT_[(color >> 24) & 0xFFu];
-
-            lastColor_ = color;
-            lastPacked_ = packed;
-            hasLastColor_ = true;
-            return packed;
         }
 
         static std::uint8_t toChannel(
@@ -200,12 +390,90 @@ private:
             const std::uint64_t maximum =
                 (std::uint64_t{1} << field.length) - 1;
 
+            // Linux reports bit offsets relative to the least significant
+            // bit of the pixel value; shift the value into place before
+            // scaling the channel to 8 bits.
+            const std::uint64_t channel =
+                (value >> field.offset) & maximum;
+
             if (field.length <= 8)
-                return table[value & 0xFFu];
+                return table[channel & 0xFFu];
 
             return static_cast<std::uint8_t>(
-                (value * 255 + maximum / 2) / maximum
+                (channel * 255 + maximum / 2) / maximum
             );
+        }
+
+        // Linux framebuffer bitfields are offsets within the pixel value.
+        // Write/read the value byte by byte (least significant byte first)
+        // instead of memcpy-ing a host-endian uint32 into video memory.
+        static void storePixel(
+            std::uint8_t* destination,
+            std::uint32_t packed,
+            std::size_t bytes
+        ) {
+            for (std::size_t i = 0; i < bytes; ++i)
+                destination[i] =
+                    static_cast<std::uint8_t>(packed >> (i * 8));
+        }
+
+        static std::uint64_t loadPixel(
+            const std::uint8_t* source,
+            std::size_t bytes
+        ) {
+            std::uint64_t value = 0;
+
+            for (std::size_t i = 0; i < bytes; ++i)
+                value |= static_cast<std::uint64_t>(source[i]) << (i * 8);
+
+            return value;
+        }
+
+        bool pixelOffset(
+            unsigned int x,
+            unsigned int y,
+            std::size_t& offset
+        ) const {
+            if (
+                !framebuffer_ ||
+                x >= width_ ||
+                y >= height_ ||
+                bytesPerPixel_ == 0 ||
+                fixedInfo_.line_length == 0
+            ) {
+                return false;
+            }
+
+            const std::uint64_t row =
+                static_cast<std::uint64_t>(y) + screenInfo_.yoffset;
+            const std::uint64_t column =
+                static_cast<std::uint64_t>(x) + screenInfo_.xoffset;
+            const std::uint64_t line =
+                fixedInfo_.line_length;
+            const std::uint64_t bytes =
+                bytesPerPixel_;
+            const std::uint64_t maximum =
+                std::numeric_limits<std::size_t>::max();
+
+            if (row > maximum / line)
+                return false;
+
+            const std::uint64_t rowBytes = row * line;
+
+            if (column > (maximum - rowBytes) / bytes)
+                return false;
+
+            const std::uint64_t result = rowBytes + column * bytes;
+
+            if (
+                result > mappingSize_ ||
+                bytes > mappingSize_ - result
+            ) {
+                return false;
+            }
+
+            offset = static_cast<std::size_t>(result);
+            return true;
         }
 
         bool init() {
@@ -315,22 +583,21 @@ private:
                 return false;
 
             const uint32_t pixel = packColor(color);
-
-            const size_t bytes = bytesPerPixel_;
+            auto* pixels = static_cast<uint8_t*>(framebuffer_);
 
             for (unsigned int y = 0; y < height_; ++y) {
                 for (unsigned int x = 0; x < width_; ++x) {
-                    const size_t offset =
-                        static_cast<size_t>(y) * fixedInfo_.line_length +
-                        static_cast<size_t>(x) * bytes;
+                    std::size_t offset = 0;
 
-                    if (offset + bytes > mappingSize_)
+                    // Honour the same virtual offsets as setPixel()/getPixel()
+                    // and verify every write stays inside the mapping.
+                    if (!pixelOffset(x, y, offset))
                         return false;
 
-                    std::memcpy(
-                        static_cast<uint8_t*>(framebuffer_) + offset,
-                        &pixel,
-                        bytes
+                    storePixel(
+                        pixels + offset,
+                        pixel,
+                        bytesPerPixel_
                     );
                 }
             }
@@ -359,7 +626,6 @@ private:
 
             width_ = 0;
             height_ = 0;
-            hasLastColor_ = false;
         }
 
 
@@ -390,30 +656,18 @@ private:
             uint32_t color
         ) {
 
+            std::size_t offset = 0;
+
             if (
-                !framebuffer_ ||
-                x >= width_ ||
-                y >= height_ ||
-                bytesPerPixel_ == 0 ||
-                bytesPerPixel_ > sizeof(color)
+                bytesPerPixel_ > sizeof(color) ||
+                !pixelOffset(x, y, offset)
             ) {
                 return false;
             }
 
-            auto* pixels =
-                static_cast<uint8_t*>(framebuffer_);
-
-            const std::size_t offset =
-                (static_cast<std::size_t>(y) + screenInfo_.yoffset)
-                    * fixedInfo_.line_length +
-                (static_cast<std::size_t>(x) + screenInfo_.xoffset)
-                    * bytesPerPixel_;
-
-            const uint32_t pixel = packColor(color);
-
-            std::memcpy(
-                pixels + offset,
-                &pixel,
+            storePixel(
+                static_cast<uint8_t*>(framebuffer_) + offset,
+                packColor(color),
                 bytesPerPixel_
             );
 
@@ -431,37 +685,17 @@ private:
             uint32_t& color
         ) {
 
+            std::size_t offset = 0;
+
             if (
-                !framebuffer_ ||
-                x >= width_ ||
-                y >= height_ ||
-                bytesPerPixel_ == 0 ||
-                bytesPerPixel_ > sizeof(uint32_t)
+                bytesPerPixel_ > sizeof(uint32_t) ||
+                !pixelOffset(x, y, offset)
             ) {
                 return false;
             }
 
-            const auto* pixels =
-                static_cast<const uint8_t*>(framebuffer_);
-
-            const std::size_t offset =
-                (static_cast<std::size_t>(y) + screenInfo_.yoffset)
-                    * fixedInfo_.line_length +
-                (static_cast<std::size_t>(x) + screenInfo_.xoffset)
-                    * bytesPerPixel_;
-
-            if (
-                offset > mappingSize_ ||
-                bytesPerPixel_ > mappingSize_ - offset
-            ) {
-                return false;
-            }
-
-            uint64_t pixel = 0;
-
-            std::memcpy(
-                &pixel,
-                pixels + offset,
+            const std::uint64_t pixel = loadPixel(
+                static_cast<const uint8_t*>(framebuffer_) + offset,
                 bytesPerPixel_
             );
 
@@ -475,8 +709,18 @@ private:
                 screenInfo_.blue, pixel, blueTo8_
             );
 
+            // Decode the framebuffer transparency channel instead of
+            // inventing 255. Legacy RGB_* colors have alpha 0 = opaque, so
+            // a decoded alpha of 0 is promoted back to 255.
+            uint8_t a = toChannel(
+                screenInfo_.transp, pixel, alphaTo8_
+            );
+
+            if (a == 0)
+                a = 255;
+
             color =
-                (uint32_t{255} << 24) |
+                (static_cast<uint32_t>(a) << 24) |
                 (static_cast<uint32_t>(r) << 16) |
                 (static_cast<uint32_t>(g) << 8) |
                 static_cast<uint32_t>(b);
@@ -502,19 +746,85 @@ private:
 // SCREEN IMPLEMENTATION
 // ============================================================
 
-inline Screen_::Screen_() = default;
+inline Screen_::Screen_() {
+    identity.controlId = Pixel::Control::registry().add("screen");
 
-inline Screen_::~Screen_() = default;
+    Pixel::Control::registry().expose(
+        identity.controlId, "width", [this] { return std::to_string(geometry.width); }
+    );
+    Pixel::Control::registry().expose(
+        identity.controlId, "height", [this] { return std::to_string(geometry.height); }
+    );
+    Pixel::Control::registry().expose(
+        identity.controlId, "outputWidth",
+        [this] { return std::to_string(geometry.outputWidth); }
+    );
+    Pixel::Control::registry().expose(
+        identity.controlId, "outputHeight",
+        [this] { return std::to_string(geometry.outputHeight); }
+    );
+    Pixel::Control::registry().expose(
+        identity.controlId, "renderScale",
+        [this] { return geometry.renderScale.toString(); },
+        [this](const std::string& value) {
+            return setRenderScale(Dezimal(value));
+        }
+    );
+    Pixel::Control::registry().expose(
+        identity.controlId, "dirty", [this] { return std::to_string(framebuffer.dirty); }
+    );
+    Pixel::Control::registry().expose(
+        identity.controlId, "bitsPerPixel",
+        [this] { return std::to_string(geometry.bitsPerPixel); }
+    );
+    Pixel::Control::registry().expose(
+        identity.controlId, "initialized",
+        [this] { return std::to_string(state.initialized); }
+    );
+    Pixel::Control::registry().expose(
+        identity.controlId, "isDISPLAY_TTY",
+        [this] { return std::to_string(state.isDISPLAY_TTY); }
+    );
+    Pixel::Control::registry().expose(
+        identity.controlId, "frames",
+        [this] { return std::to_string(state.frames); }
+    );
+
+    Pixel::Control::registry().action(
+        identity.controlId, "init",
+        [this](const std::vector<std::string>&) {
+            return std::string(init() ? "initialized" : "error: init failed");
+        }
+    );
+
+    Pixel::Control::registry().log(identity.controlId + " created");
+}
+
+inline Screen_::~Screen_() {
+    Pixel::Control::registry().log(identity.controlId + " destroyed");
+    Pixel::Control::registry().remove(identity.controlId);
+}
 
 
 inline bool Screen_::init() {
 
-    if (initialized)
+    if (state.initialized)
         return true;
 
-    initializer_ = std::make_unique<Init>(*this);
+    device.initializer = std::make_unique<Init>(*this);
 
-    return initialized;
+    if (state.initialized) {
+        Pixel::Control::registry().log(
+            identity.controlId + " initialized " + std::to_string(geometry.width) + "x" +
+            std::to_string(geometry.height)
+        );
+    } else {
+        Pixel::Control::registry().log(
+            identity.controlId + " init failed: no usable framebuffer"
+        );
+    }
+
+    return state.initialized;
 }
 
 
@@ -528,10 +838,10 @@ inline bool Screen_::setPixel(
     uint32_t _color
 ) {
 
-    if (!initialized || !initializer_)
+    if (!state.initialized || !device.initializer)
         return false;
 
-    return initializer_->setPixel(
+    return device.initializer->setPixel(
         _x,
         _y,
         _color
@@ -549,10 +859,10 @@ inline bool Screen_::getPixel(
     uint32_t& _color
 ) {
 
-    if (!initialized || !initializer_)
+    if (!state.initialized || !device.initializer)
         return false;
 
-    return initializer_->getPixel(
+    return device.initializer->getPixel(
         _x,
         _y,
         _color
@@ -560,10 +870,95 @@ inline bool Screen_::getPixel(
 }
 
 inline bool Screen_::clear(uint32_t color) {
-    if (!initialized || !initializer_)
+    if (!state.initialized || !device.initializer)
         return false;
 
-    return initializer_->clear(color);
+    const bool result = device.initializer->clear(color);
+
+    // The direct path is already visible. Supersampled frames are counted by
+    // present(), which is the only place that touches the real framebuffer.
+    if (result && !usesInternalBuffer())
+        ++state.frames;
+
+    return result;
+}
+
+
+// ============================================================
+// SCREEN SUPERSAMPLING
+// ============================================================
+
+inline bool Screen_::setRenderScale(const Dezimal& value) {
+    if (!Pixel::Detail::validRenderScale(value))
+        return false;
+
+    if (!device.initializer) {
+        geometry.renderScale = Pixel::Detail::clampRenderScale(value);
+        return true;
+    }
+
+    return device.initializer->setRenderScale(value);
+}
+
+inline bool Screen_::present() {
+    if (!state.initialized || !device.initializer)
+        return false;
+
+    return device.initializer->present();
+}
+
+inline std::vector<std::uint32_t> Screen_::resolveToOutput() const {
+    const std::size_t count =
+        static_cast<std::size_t>(geometry.outputWidth) * geometry.outputHeight;
+
+    std::vector<std::uint32_t> result(count, opaqueScreenColor(framebuffer.bgColor));
+
+    if (!state.initialized || geometry.outputWidth == 0 || geometry.outputHeight == 0)
+        return result;
+
+    if (usesInternalBuffer()) {
+        const double scale = geometry.renderScale.toDouble();
+
+        for (unsigned int y = 0; y < geometry.outputHeight; ++y) {
+            for (unsigned int x = 0; x < geometry.outputWidth; ++x) {
+                result[
+                    static_cast<std::size_t>(y) * geometry.outputWidth + x
+                ] = Pixel::Detail::downsamplePixel(
+                    framebuffer.pixels.data(), geometry.width, geometry.height, x, y, scale
+                );
+            }
+        }
+
+        return result;
+    }
+
+    for (unsigned int y = 0; y < geometry.outputHeight; ++y) {
+        for (unsigned int x = 0; x < geometry.outputWidth; ++x) {
+            std::uint32_t color = 0;
+            if (device.initializer->getPixel(x, y, color))
+                result[static_cast<std::size_t>(y) * geometry.outputWidth + x] = color;
+        }
+    }
+
+    return result;
+}
+
+inline bool Screen_::getOutputPixel(
+    unsigned int x, unsigned int y, std::uint32_t& color
+) const {
+    if (x >= geometry.outputWidth || y >= geometry.outputHeight)
+        return false;
+
+    if (!state.initialized || !device.initializer)
+        return false;
+
+    if (!usesInternalBuffer())
+        return device.initializer->getPixel(x, y, color);
+
+    color = Pixel::Detail::downsamplePixel(
+        framebuffer.pixels.data(), geometry.width, geometry.height, x, y, geometry.renderScale.toDouble()
+    );
+    return true;
 }
 
 } // namespace _Screen

@@ -27,8 +27,16 @@ struct LifetimeToken {
         return *this;
     }
 
-    LifetimeToken(LifetimeToken&&) noexcept = default;
-    LifetimeToken& operator=(LifetimeToken&&) noexcept = default;
+    // A moved-to object needs its own token. Sharing the source token would
+    // let animations keep writing to the source address after the object was
+    // moved (and possibly destroyed).
+    LifetimeToken(LifetimeToken&&) noexcept
+        : token_(std::make_shared<const char>(0)) {}
+
+    LifetimeToken& operator=(LifetimeToken&&) noexcept {
+        token_ = std::make_shared<const char>(0);
+        return *this;
+    }
 
     ~LifetimeToken() = default;
 

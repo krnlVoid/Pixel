@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "../../include/color.hpp"
+#include "../../include/Dezimal.hpp"
 
 namespace Pixel::UI {
 
@@ -37,30 +38,30 @@ struct Animation {
     struct {
         bool enabled = false;
 
-        float startX = 0;
-        float startY = 0;
-        float startZ = 0;
+        Dezimal startX = 0;
+        Dezimal startY = 0;
+        Dezimal startZ = 0;
 
-        float endX = 0;
-        float endY = 0;
-        float endZ = 0;
+        Dezimal endX = 0;
+        Dezimal endY = 0;
+        Dezimal endZ = 0;
     } rotation;
 
     struct {
         bool enabled = false;
 
-        float startX = 1;
-        float startY = 1;
+        Dezimal startX = 1;
+        Dezimal startY = 1;
 
-        float endX = 1;
-        float endY = 1;
+        Dezimal endX = 1;
+        Dezimal endY = 1;
     } scale;
 
     struct {
         bool enabled = false;
 
-        float start = 1;
-        float end = 1;
+        Dezimal start = 1;
+        Dezimal end = 1;
     } opacity;
 
     struct {
@@ -73,8 +74,8 @@ struct Animation {
     struct {
         bool enabled = false;
 
-        float start = 0;
-        float end = 0;
+        Dezimal start = 0;
+        Dezimal end = 0;
     } cornerRadius;
 
     struct {
@@ -98,8 +99,45 @@ struct Animation {
         bool end = true;
     } enabled;
 
-    unsigned int duration = 1000;
-    bool loop = false;
+    struct Timing {
+        unsigned int duration = 1000;
+        bool loop = false;
+    } timing;
+
+    // Structured API: common animation descriptions live under
+    // Animation::Factory::... .
+    struct Factory {
+        static Animation blink(
+            unsigned int duration,
+            std::uint32_t on,
+            std::uint32_t off
+        ) {
+            Animation result;
+            result.color = {true, on, off};
+            result.timing.duration = duration;
+            result.timing.loop = true;
+            return result;
+        }
+
+        static Animation move(
+            int startX, int startY, int endX, int endY,
+            unsigned int duration
+        ) {
+            Animation result;
+            result.position = {true, startX, startY, endX, endY};
+            result.timing.duration = duration;
+            return result;
+        }
+
+        static Animation fade(
+            Dezimal start, Dezimal end, unsigned int duration
+        ) {
+            Animation result;
+            result.opacity = {true, start, end};
+            result.timing.duration = duration;
+            return result;
+        }
+    };
 };
 
 } // namespace Pixel::UI

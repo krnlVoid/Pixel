@@ -5,6 +5,7 @@
 // framebuffer, SDL and script front ends alike.
 
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <deque>
 #include <functional>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -271,44 +273,60 @@ public:
         if (!::isatty(STDIN_FILENO))
             return;
 
-        if (::tcgetattr(STDIN_FILENO, &original_) != 0)
+        if (::tcgetattr(STDIN_FILENO, &state.original) != 0)
             return;
 
-        termios raw = original_;
+        termios raw = state.original;
         raw.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO | ISIG));
+        // Ctrl-S (0x13) must reach InputDecoder instead of being swallowed by
+        // the tty's software flow control (U20 follow-up).
+        raw.c_iflag &= static_cast<tcflag_t>(~IXON);
         raw.c_cc[VMIN] = 1;
         raw.c_cc[VTIME] = 0;
 
-        active_ = ::tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
+        state.active = ::tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
     }
 
     ~RawTerminal() {
-        if (active_)
-            ::tcsetattr(STDIN_FILENO, TCSANOW, &original_);
+        if (state.active)
+            ::tcsetattr(STDIN_FILENO, TCSANOW, &state.original);
     }
 
     RawTerminal(const RawTerminal&) = delete;
     RawTerminal& operator=(const RawTerminal&) = delete;
 
 private:
-    termios original_ {};
-    bool active_ = false;
+    struct State {
+        termios original {};
+        bool active = false;
+    } state;
 };
 
 inline int readByte() {
     unsigned char byte = 0;
-    const ssize_t count = ::read(STDIN_FILENO, &byte, 1);
 
-    if (count == 1)
-        return static_cast<int>(byte);
+    for (;;) {
+        const ssize_t count = ::read(STDIN_FILENO, &byte, 1);
 
-    return -1; // EOF or read error: both end the shell loop.
+        if (count == 1)
+            return static_cast<int>(byte);
+
+        // A signal (e.g. SIGWINCH) interrupts read(); retry instead of
+        // reporting a spurious EOF and ending the shell loop.
+        if (count < 0 && errno == EINTR)
+            continue;
+
+        return -1; // EOF or a real read error.
+    }
 }
 
 inline std::string readLine() {
     std::string line;
-    if (!std::getline(std::cin, line))
-        return {};
+    if (!std::getline(std::cin, line)) {
+        // EOF without a trailing newline still leaves a complete final line
+        // in `line`; only a truly empty read has nothing to deliver.
+        return !line.empty() ? line : std::string{};
+    }
     return line;
 }
 
@@ -335,31 +353,36 @@ enum class KeyCode {
 };
 
 struct InputEvent {
-    KeyCode key = KeyCode::None;
-    std::string text;
-    bool eof = false;
-    int raw = -1;
+    struct Identity {
+        KeyCode code = KeyCode::None;
+        int raw = -1;
+    } identity;
+
+    struct Content {
+        std::string text;
+        bool eof = false;
+    } content;
 };
 
 inline InputEvent makeKeyEvent(KeyCode key, int raw = -1) {
     InputEvent event;
-    event.key = key;
-    event.raw = raw;
+    event.identity.code = key;
+    event.identity.raw = raw;
     return event;
 }
 
 inline InputEvent makeTextEvent(std::string text, int raw = -1) {
     InputEvent event;
-    event.key = KeyCode::Text;
-    event.text = std::move(text);
-    event.raw = raw;
+    event.identity.code = KeyCode::Text;
+    event.content.text = std::move(text);
+    event.identity.raw = raw;
     return event;
 }
 
 inline InputEvent makeEofEvent(int raw = -1) {
     InputEvent event;
-    event.eof = true;
-    event.raw = raw;
+    event.content.eof = true;
+    event.identity.raw = raw;
     return event;
 }
 
@@ -374,13 +397,20 @@ inline bool stdinByteReady(int timeoutMs = 25) {
 }
 
 inline int utf8SequenceLength(unsigned char lead) {
-    if ((lead & 0xE0u) == 0xC0u)
+    if (lead < 0x80u)
+        return 1;
+    // C0/C1 are overlong 2-byte leads; F5..FF are beyond Unicode's range.
+    if (lead >= 0xC2u && lead <= 0xDFu)
         return 2;
-    if ((lead & 0xF0u) == 0xE0u)
+    if (lead >= 0xE0u && lead <= 0xEFu)
         return 3;
-    if ((lead & 0xF8u) == 0xF0u)
+    if (lead >= 0xF0u && lead <= 0xF4u)
         return 4;
-    return 1;
+    return 0; // continuation byte or otherwise invalid lead
+}
+
+inline InputEvent makeReplacementEvent(int raw = -1) {
+    return makeTextEvent("\xEF\xBF\xBD", raw); // U+FFFD
 }
 
 // Turns a byte stream into logical input events. The reader/ready pair makes
@@ -391,15 +421,19 @@ public:
     using ByteReader = std::function<int()>;
     using ByteReady = std::function<bool()>;
 
+    struct Source {
+        ByteReader reader;
+        ByteReady ready;
+        std::deque<int> buffered;
+    } source;
+
     InputDecoder()
-        : reader_(&readByte),
-          ready_([] { return stdinByteReady(); }) {}
+        : source{&readByte, [] { return stdinByteReady(); }, {}} {}
 
     InputDecoder(ByteReader reader, ByteReady ready = [] {
         return stdinByteReady();
     })
-        : reader_(std::move(reader)),
-          ready_(std::move(ready)) {}
+        : source{std::move(reader), std::move(ready), {}} {}
 
     InputEvent next() {
         const int first = read();
@@ -433,19 +467,50 @@ public:
                 first
             );
 
-        int length = utf8SequenceLength(lead);
+        const int length = utf8SequenceLength(lead);
+
+        if (length == 0) {
+            InputEvent invalid = makeReplacementEvent(first);
+            invalid.identity.code = KeyCode::Unknown;
+            return invalid;
+        }
+
         std::string bytes(1, static_cast<char>(lead));
+        bool valid = true;
 
         for (int i = 1; i < length; ++i) {
             const int continuation = readOptional();
 
-            if (continuation < 0)
+            if (continuation < 0) {
+                valid = false; // truncated sequence
                 break;
+            }
 
-            bytes.push_back(
-                static_cast<char>(static_cast<unsigned char>(continuation))
-            );
+            const unsigned char byte =
+                static_cast<unsigned char>(continuation);
+
+            if ((byte & 0xC0u) != 0x80u) {
+                pushBack(continuation); // let the next event decode this byte
+                valid = false;
+                break;
+            }
+
+            // Reject overlong forms, UTF-16 surrogates and values above
+            // U+10FFFF by constraining the first continuation byte.
+            if (i == 1 &&
+                ((lead == 0xE0u && byte < 0xA0u) ||
+                 (lead == 0xEDu && byte > 0x9Fu) ||
+                 (lead == 0xF0u && byte < 0x90u) ||
+                 (lead == 0xF4u && byte > 0x8Fu))) {
+                valid = false;
+                break;
+            }
+
+            bytes.push_back(static_cast<char>(byte));
         }
+
+        if (!valid)
+            return makeReplacementEvent(first);
 
         return makeTextEvent(std::move(bytes), first);
     }
@@ -453,26 +518,22 @@ public:
 private:
     static constexpr int timeoutMarker = -2;
 
-    std::deque<int> buffered_;
-    ByteReader reader_;
-    ByteReady ready_;
-
     bool hasBuffered() const {
-        return !buffered_.empty();
+        return !source.buffered.empty();
     }
 
     bool ready() {
-        return hasBuffered() || (ready_ && ready_());
+        return hasBuffered() || source.ready;
     }
 
     int read() {
         if (hasBuffered()) {
-            const int value = buffered_.front();
-            buffered_.pop_front();
+            const int value = source.buffered.front();
+            source.buffered.pop_front();
             return value;
         }
 
-        return reader_ ? reader_() : -1;
+        return source.reader ? source.reader() : -1;
     }
 
     int readOptional() {
@@ -483,14 +544,7 @@ private:
     }
 
     void pushBack(int value) {
-        buffered_.push_front(value);
-    }
-
-    void consumeExpected(int expected) {
-        const int value = readOptional();
-
-        if (value >= 0 && value != expected)
-            pushBack(value);
+        source.buffered.push_front(value);
     }
 
     InputEvent readEscape() {
@@ -499,37 +553,88 @@ private:
         if (second < 0)
             return makeKeyEvent(KeyCode::Escape, 27);
 
-        if (second != '[' && second != 'O')
+        if (second != '[' && second != 'O') {
+            // A lone ESC followed by a printable key must not swallow that
+            // key: hand it back to the decoder as the next event.
+            pushBack(second);
             return makeKeyEvent(KeyCode::Unknown, 27);
-
-        const int code = readOptional();
-
-        if (code < 0)
-            return makeKeyEvent(KeyCode::Escape, 27);
-
-        switch (code) {
-            case 'A': return makeKeyEvent(KeyCode::Up, 27);
-            case 'B': return makeKeyEvent(KeyCode::Down, 27);
-            case 'C': return makeKeyEvent(KeyCode::Right, 27);
-            case 'D': return makeKeyEvent(KeyCode::Left, 27);
-            case 'H': return makeKeyEvent(KeyCode::Home, 27);
-            case 'F': return makeKeyEvent(KeyCode::End, 27);
-            case '1':
-                consumeExpected('~');
-                return makeKeyEvent(KeyCode::Home, 27);
-            case '4':
-                consumeExpected('~');
-                return makeKeyEvent(KeyCode::End, 27);
-            case '5':
-                consumeExpected('~');
-                return makeKeyEvent(KeyCode::PageUp, 27);
-            case '6':
-                consumeExpected('~');
-                return makeKeyEvent(KeyCode::PageDown, 27);
-            case '7': return makeKeyEvent(KeyCode::Home, 27);
-            case '8': return makeKeyEvent(KeyCode::End, 27);
-            default: break;
         }
+
+        const bool csi = second == '[';
+        std::string sequence;
+
+        if (!csi) {
+            // SS3 normally carries a single final byte (ESC O A), but some
+            // terminals send parameters before the final byte (ESC O 5 ~).
+            for (;;) {
+                const int value = readOptional();
+
+                if (value < 0)
+                    return makeKeyEvent(KeyCode::Unknown, 27);
+
+                const unsigned char byte =
+                    static_cast<unsigned char>(value);
+
+                if (byte >= 0x40u && byte <= 0x7Eu) {
+                    sequence.push_back(static_cast<char>(byte));
+                    break;
+                }
+
+                if (byte < 0x30u || byte > 0x3Fu) {
+                    pushBack(value);
+                    return makeKeyEvent(KeyCode::Unknown, 27);
+                }
+
+                sequence.push_back(static_cast<char>(byte));
+            }
+        } else {
+            // Consume the complete CSI: parameter bytes (0x30-0x3F),
+            // intermediate bytes (0x20-0x2F) and the final byte (0x40-0x7E).
+            // Stopping after the first parameter misclassifies ESC [ 1 ; 5 A
+            // as Home.
+            for (;;) {
+                const int value = readOptional();
+
+                if (value < 0)
+                    return makeKeyEvent(KeyCode::Unknown, 27);
+
+                const unsigned char byte =
+                    static_cast<unsigned char>(value);
+
+                if (byte >= 0x40u && byte <= 0x7Eu) {
+                    sequence.push_back(static_cast<char>(byte));
+                    break;
+                }
+
+                if (byte < 0x20u || byte > 0x3Fu) {
+                    pushBack(value);
+                    return makeKeyEvent(KeyCode::Unknown, 27);
+                }
+
+                sequence.push_back(static_cast<char>(byte));
+            }
+        }
+
+        // Only unmodified sequences are mapped; anything with parameters or
+        // an unrecognised final byte stays Unknown.
+        if (sequence == "A" || sequence == "OA")
+            return makeKeyEvent(KeyCode::Up, 27);
+        if (sequence == "B" || sequence == "OB")
+            return makeKeyEvent(KeyCode::Down, 27);
+        if (sequence == "C" || sequence == "OC")
+            return makeKeyEvent(KeyCode::Right, 27);
+        if (sequence == "D" || sequence == "OD")
+            return makeKeyEvent(KeyCode::Left, 27);
+        if (sequence == "H" || sequence == "OH" || sequence == "1~" ||
+            sequence == "7~")
+            return makeKeyEvent(KeyCode::Home, 27);
+        if (sequence == "F" || sequence == "OF" || sequence == "4~" ||
+            sequence == "8~")
+            return makeKeyEvent(KeyCode::End, 27);
+        if (sequence == "5~")
+            return makeKeyEvent(KeyCode::PageUp, 27);
+        if (sequence == "6~")
+            return makeKeyEvent(KeyCode::PageDown, 27);
 
         return makeKeyEvent(KeyCode::Unknown, 27);
     }
@@ -557,28 +662,62 @@ inline InputEvent readInput(InputDecoder::ByteReader reader) {
 // Prevents the host process from dying when a child exits before all of its
 // piped stdin has been written. The previous handler is restored on scope
 // exit; interpreter command execution uses one instance per child.
+//
+// SIGPIPE disposition is process-wide, so installation and restoration are
+// serialised and reference counted across all instances/threads.
+inline std::mutex& sigPipeMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+inline int& sigPipeUsers() {
+    static int users = 0;
+    return users;
+}
+
+inline struct sigaction& sigPipeOriginal() {
+    static struct sigaction original {};
+    return original;
+}
+
+inline bool& sigPipeInstalled() {
+    static bool installed = false;
+    return installed;
+}
+
 class IgnoreSigPipe {
 public:
     IgnoreSigPipe() {
-        struct sigaction ignore {};
-        ignore.sa_handler = SIG_IGN;
-        sigemptyset(&ignore.sa_mask);
+        std::lock_guard<std::mutex> lock(sigPipeMutex());
 
-        if (::sigaction(SIGPIPE, &ignore, &original_) == 0)
-            active_ = true;
+        if (sigPipeUsers() == 0 && !sigPipeInstalled()) {
+            struct sigaction ignore {};
+            ignore.sa_handler = SIG_IGN;
+            sigemptyset(&ignore.sa_mask);
+
+            if (::sigaction(SIGPIPE, &ignore, &sigPipeOriginal()) == 0)
+                sigPipeInstalled() = true;
+        }
+
+        ++sigPipeUsers();
     }
 
     ~IgnoreSigPipe() {
-        if (active_)
-            ::sigaction(SIGPIPE, &original_, nullptr);
+        std::lock_guard<std::mutex> lock(sigPipeMutex());
+
+        if (sigPipeUsers() > 0)
+            --sigPipeUsers();
+
+        if (sigPipeUsers() == 0 && sigPipeInstalled()) {
+            ::sigaction(SIGPIPE, &sigPipeOriginal(), nullptr);
+            sigPipeInstalled() = false;
+        }
     }
 
     IgnoreSigPipe(const IgnoreSigPipe&) = delete;
     IgnoreSigPipe& operator=(const IgnoreSigPipe&) = delete;
-
-private:
-    struct sigaction original_ {};
-    bool active_ = false;
+    IgnoreSigPipe(IgnoreSigPipe&&) = delete;
+    IgnoreSigPipe& operator=(IgnoreSigPipe&&) = delete;
 };
 
 inline void insertText(std::string& input, const std::string& text) {
@@ -602,49 +741,54 @@ inline void backspace(std::string& input) {
 
 class TextInput {
 public:
-    std::string value;
-    std::vector<std::string> history;
-    std::size_t historyPosition = 0;
+    struct Buffer {
+        std::string value;
+    } buffer;
+
+    struct History {
+        std::vector<std::string> entries;
+        std::size_t position = 0;
+    } history;
 
     void insertText(const std::string& text) {
-        Pixel::IO::insertText(value, text);
+        Pixel::IO::insertText(buffer.value, text);
     }
 
     void backspace() {
-        Pixel::IO::backspace(value);
+        Pixel::IO::backspace(buffer.value);
     }
 
     void clear() {
-        value.clear();
+        buffer.value.clear();
     }
 
     void remember() {
-        if (!value.empty())
-            history.push_back(value);
+        if (!buffer.value.empty())
+            history.entries.push_back(buffer.value);
 
-        historyPosition = history.size();
+        history.position = history.entries.size();
     }
 
     void historyBack() {
-        if (history.empty())
+        if (history.entries.empty())
             return;
 
-        if (historyPosition > 0)
-            --historyPosition;
+        if (history.position > 0)
+            --history.position;
 
-        value = history[historyPosition];
+        buffer.value = history.entries[history.position];
     }
 
     void historyForward() {
-        if (history.empty())
+        if (history.entries.empty())
             return;
 
-        if (historyPosition + 1 < history.size()) {
-            ++historyPosition;
-            value = history[historyPosition];
+        if (history.position + 1 < history.entries.size()) {
+            ++history.position;
+            buffer.value = history.entries[history.position];
         } else {
-            historyPosition = history.size();
-            value.clear();
+            history.position = history.entries.size();
+            buffer.value.clear();
         }
     }
 };
@@ -653,11 +797,13 @@ class TextOutput {
 public:
     static constexpr std::size_t maxLines = 200;
 
-    std::deque<std::string> lines;
-    std::size_t scrollOffset = 0;
+    struct Buffer {
+        std::deque<std::string> lines;
+        std::size_t scrollOffset = 0;
+    } buffer;
 
     void print(std::string line) {
-        Pixel::IO::appendLine(lines, std::move(line), maxLines);
+        Pixel::IO::appendLine(buffer.lines, std::move(line), maxLines);
     }
 
     void error(const std::string& message) {
@@ -665,32 +811,32 @@ public:
     }
 
     void clear() {
-        lines.clear();
-        scrollOffset = 0;
+        buffer.lines.clear();
+        buffer.scrollOffset = 0;
     }
 
     void scrollBack(std::size_t count = 1) {
-        Pixel::IO::scrollBack(scrollOffset, count);
+        Pixel::IO::scrollBack(buffer.scrollOffset, count);
     }
 
     void scrollForward(std::size_t count = 1) {
-        Pixel::IO::scrollForward(scrollOffset, count);
+        Pixel::IO::scrollForward(buffer.scrollOffset, count);
     }
 
     void scrollToBottom() {
-        Pixel::IO::scrollToBottom(scrollOffset);
+        Pixel::IO::scrollToBottom(buffer.scrollOffset);
     }
 
     void scrollToTop(std::size_t visibleLinesCount = 1) {
         Pixel::IO::scrollToTop(
-            scrollOffset,
-            lines.size(),
+            buffer.scrollOffset,
+            buffer.lines.size(),
             std::max<std::size_t>(1, visibleLinesCount)
         );
     }
 
     std::vector<std::string> visibleLines(std::size_t count) const {
-        return Pixel::IO::visibleLines(lines, count, scrollOffset);
+        return Pixel::IO::visibleLines(buffer.lines, count, buffer.scrollOffset);
     }
 };
 

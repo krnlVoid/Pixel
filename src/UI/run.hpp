@@ -26,13 +26,16 @@ namespace AnimationInternal {
         return std::isfinite(value) ? value : fallback;
     }
 
-    // Generic numeric interpolation.
-    template <typename Start, typename End>
-    inline double interpolate(Start start, End end, double t) {
-        const double a = static_cast<double>(start);
-        const double b = static_cast<double>(end);
+    // Generic numeric interpolation for colour channels and integer bounds.
+    inline double interpolate(double start, double end, double t) {
+        return start + (end - start) * finiteOr(t, 0.0);
+    }
 
-        return a + (b - a) * finiteOr(t, 0.0);
+    // Decimal interpolation for every float-based animatable property.
+    inline Dezimal interpolateDecimal(
+        const Dezimal& start, const Dezimal& end, double t
+    ) {
+        return start + (end - start) * Dezimal(finiteOr(t, 0.0));
     }
 
     inline int interpolateToInt(int start, int end, double t) {
@@ -57,20 +60,20 @@ namespace AnimationInternal {
         ));
     }
 
-    inline float interpolateToFloat(float start, float end, double t) {
-        const double value = interpolate(start, end, t);
+    inline float interpolateToFloat(
+        const Dezimal& start, const Dezimal& end, double t
+    ) {
+        const Dezimal value = interpolateDecimal(start, end, t);
 
-        return static_cast<float>(std::clamp(
-            finiteOr(value, 0.0),
-            static_cast<double>(std::numeric_limits<float>::lowest()),
-            static_cast<double>(std::numeric_limits<float>::max())
-        ));
+        return clamp(
+            value,
+            std::numeric_limits<float>::lowest(),
+            std::numeric_limits<float>::max()
+        ).toFloat();
     }
 
-    inline float toOpacity(double value) {
-        return static_cast<float>(std::clamp(
-            finiteOr(value, 0.0), 0.0, 1.0
-        ));
+    inline Dezimal toOpacity(const Dezimal& value) {
+        return clamp(value, 0, 1);
     }
 
     inline std::uint32_t interpolateColor(
@@ -104,15 +107,18 @@ namespace AnimationInternal {
 // ============================================================
 
 template <typename T>
-struct IsAnimationTarget : std::false_type {};
+struct IsAnimationTarget
+    : std::bool_constant<
+          std::is_same_v<T, Frame> ||
+          std::is_same_v<T, Button> ||
+          std::is_base_of_v<OBJ::Shape, T>
+      > {};
 
-template <> struct IsAnimationTarget<Frame> : std::true_type {};
-template <> struct IsAnimationTarget<Button> : std::true_type {};
-template <> struct IsAnimationTarget<OBJ::Shape> : std::true_type {};
-
+// Const targets cannot be written to; do not strip cv-qualifiers here so
+// misuse is diagnosed at the public static_assert (U17).
 template <typename T>
 inline constexpr bool IsAnimationTargetV =
-    IsAnimationTarget<std::remove_cv_t<T>>::value;
+    !std::is_const_v<T> && IsAnimationTarget<T>::value;
 
 // ============================================================
 // ANIMATION EXECUTION
@@ -122,8 +128,14 @@ template <typename T>
 class AnimationExecution : public Animatable {
 
     static_assert(
+        !std::is_const_v<T>,
+        "Pixel::UI::Run cannot animate a const object"
+    );
+
+    static_assert(
         IsAnimationTargetV<T>,
-        "Pixel::UI::Run supports only Frame, Button and OBJ::Shape"
+        "Pixel::UI::Run supports only Frame, Button, OBJ::Shape "
+        "and Shape-derived types such as OBJ::Polygon"
     );
 
 public:
@@ -136,7 +148,7 @@ public:
 
         apply(0.0);
 
-        if (animation_.duration == 0) {
+        if (animation_.timing.duration == 0) {
             apply(1.0);
             finished_ = true;
         }
@@ -161,21 +173,28 @@ public:
                 now - startTime_
             ).count();
 
-        const double t = animation_.duration == 0
+        const double t = animation_.timing.duration == 0
             ? 1.0
             : std::clamp(
                 static_cast<double>(elapsed) /
-                    static_cast<double>(animation_.duration),
+                    static_cast<double>(animation_.timing.duration),
                 0.0, 1.0
             );
 
         apply(t);
 
         if (t >= 1.0) {
-            if (animation_.loop)
-                startTime_ = now;
-            else
+            if (animation_.timing.loop) {
+                // Carry the overshoot into the next cycle instead of
+                // restarting at "now" (U18). Long stalls can skip cycles.
+                const auto step =
+                    std::chrono::milliseconds(animation_.timing.duration);
+
+                while (step.count() > 0 && now - startTime_ >= step)
+                    startTime_ += step;
+            } else {
                 finished_ = true;
+            }
         }
     }
 
@@ -197,17 +216,17 @@ private:
 
         const auto transform = [&](auto& target) {
             if (animation_.rotation.enabled) {
-                target.rotation.x = interpolateToFloat(
+                target.motion.rotation.x = interpolateToFloat(
                     animation_.rotation.startX,
                     animation_.rotation.endX,
                     t
                 );
-                target.rotation.y = interpolateToFloat(
+                target.motion.rotation.y = interpolateToFloat(
                     animation_.rotation.startY,
                     animation_.rotation.endY,
                     t
                 );
-                target.rotation.z = interpolateToFloat(
+                target.motion.rotation.z = interpolateToFloat(
                     animation_.rotation.startZ,
                     animation_.rotation.endZ,
                     t
@@ -215,12 +234,12 @@ private:
             }
 
             if (animation_.scale.enabled) {
-                target.scale.x = interpolateToFloat(
+                target.motion.scale.x = interpolateToFloat(
                     animation_.scale.startX,
                     animation_.scale.endX,
                     t
                 );
-                target.scale.y = interpolateToFloat(
+                target.motion.scale.y = interpolateToFloat(
                     animation_.scale.startY,
                     animation_.scale.endY,
                     t
@@ -228,7 +247,7 @@ private:
             }
 
             if (animation_.opacity.enabled) {
-                target.opacity = toOpacity(interpolate(
+                target.motion.opacity = toOpacity(interpolate(
                     animation_.opacity.start,
                     animation_.opacity.end,
                     t
@@ -243,12 +262,12 @@ private:
         if constexpr (std::is_same_v<T, Frame>) {
 
             if (animation_.position.enabled) {
-                object_->bounds.x = interpolateToInt(
+                object_->geometry.x = interpolateToInt(
                     animation_.position.startX,
                     animation_.position.endX,
                     t
                 );
-                object_->bounds.y = interpolateToInt(
+                object_->geometry.y = interpolateToInt(
                     animation_.position.startY,
                     animation_.position.endY,
                     t
@@ -256,12 +275,12 @@ private:
             }
 
             if (animation_.size.enabled) {
-                object_->bounds.width = interpolateToUnsigned(
+                object_->geometry.width = interpolateToUnsigned(
                     animation_.size.startWidth,
                     animation_.size.endWidth,
                     t
                 );
-                object_->bounds.height = interpolateToUnsigned(
+                object_->geometry.height = interpolateToUnsigned(
                     animation_.size.startHeight,
                     animation_.size.endHeight,
                     t
@@ -292,13 +311,13 @@ private:
                 );
 
                 if (object_->content.shape)
-                    object_->content.shape->color = color;
+                    object_->content.shape->style.color = color;
 
                 if (object_->content.button)
                     object_->content.button->style.color = color;
 
                 if (object_->content.text)
-                    object_->content.text->color = color;
+                    object_->content.text->style.color = color;
             }
 
             if (animation_.cornerRadius.enabled) {
@@ -308,20 +327,20 @@ private:
                     t
                 );
 
-                object_->cornerRadius = radius;
+                object_->style.cornerRadius = radius;
 
                 if (object_->content.button)
                     object_->content.button->style.cornerRadius = radius;
 
                 if (object_->content.shape) {
-                    for (auto& point : object_->content.shape->bodyCorner)
+                    for (auto& point : object_->content.shape->geometry.bodyCorner)
                         point.radius = radius;
                 }
             }
 
             // OBJ::Text is complete here (frame.hpp includes text.hpp).
             if (animation_.textSize.enabled && object_->content.text) {
-                object_->content.text->size = interpolateToUnsigned(
+                object_->content.text->style.size = interpolateToUnsigned(
                     animation_.textSize.start,
                     animation_.textSize.end,
                     t
@@ -342,12 +361,12 @@ private:
         else if constexpr (std::is_same_v<T, Button>) {
 
             if (animation_.position.enabled) {
-                object_->bounds.x = interpolateToInt(
+                object_->geometry.x = interpolateToInt(
                     animation_.position.startX,
                     animation_.position.endX,
                     t
                 );
-                object_->bounds.y = interpolateToInt(
+                object_->geometry.y = interpolateToInt(
                     animation_.position.startY,
                     animation_.position.endY,
                     t
@@ -355,12 +374,12 @@ private:
             }
 
             if (animation_.size.enabled) {
-                object_->bounds.width = interpolateToUnsigned(
+                object_->geometry.width = interpolateToUnsigned(
                     animation_.size.startWidth,
                     animation_.size.endWidth,
                     t
                 );
-                object_->bounds.height = interpolateToUnsigned(
+                object_->geometry.height = interpolateToUnsigned(
                     animation_.size.startHeight,
                     animation_.size.endHeight,
                     t
@@ -412,10 +431,10 @@ private:
         // SHAPE
         // ----------------------------------------------------
 
-        else if constexpr (std::is_same_v<T, OBJ::Shape>) {
+        else if constexpr (std::is_base_of_v<OBJ::Shape, T>) {
 
             if (animation_.position.enabled) {
-                object_->x = interpolateToUnsigned(
+                object_->bounds.x = interpolateToUnsigned(
                     static_cast<unsigned int>(
                         std::max(0, animation_.position.startX)
                     ),
@@ -424,7 +443,7 @@ private:
                     ),
                     t
                 );
-                object_->y = interpolateToUnsigned(
+                object_->bounds.y = interpolateToUnsigned(
                     static_cast<unsigned int>(
                         std::max(0, animation_.position.startY)
                     ),
@@ -436,12 +455,12 @@ private:
             }
 
             if (animation_.size.enabled) {
-                object_->width = interpolateToUnsigned(
+                object_->bounds.width = interpolateToUnsigned(
                     animation_.size.startWidth,
                     animation_.size.endWidth,
                     t
                 );
-                object_->height = interpolateToUnsigned(
+                object_->bounds.height = interpolateToUnsigned(
                     animation_.size.startHeight,
                     animation_.size.endHeight,
                     t
@@ -451,7 +470,7 @@ private:
             transform(*object_);
 
             if (animation_.color.enabled) {
-                object_->color = interpolateColor(
+                object_->style.color = interpolateColor(
                     animation_.color.start,
                     animation_.color.end,
                     t
@@ -465,7 +484,7 @@ private:
                     t
                 );
 
-                for (auto& point : object_->bodyCorner)
+                for (auto& point : object_->geometry.bodyCorner)
                     point.radius = radius;
             }
         }
@@ -487,19 +506,27 @@ template <typename T>
 struct RunTarget {
 
     static_assert(
-        IsAnimationTargetV<T>,
-        "Pixel::UI::Run supports only Frame, Button and OBJ::Shape"
+        !std::is_const_v<T>,
+        "Pixel::UI::Run cannot animate a const object"
     );
 
-    Window& window;
-    T& object;
+    static_assert(
+        IsAnimationTargetV<T>,
+        "Pixel::UI::Run supports only Frame, Button, OBJ::Shape "
+        "and Shape-derived types such as OBJ::Polygon"
+    );
+
+    struct Binding {
+        Window& window;
+        T& object;
+    } binding;
 
     RunTarget<T>& operator<<(const Animation& animation) {
 
         auto execution =
-            std::make_unique<AnimationExecution<T>>(object, animation);
+            std::make_unique<AnimationExecution<T>>(binding.object, animation);
 
-        window.addAnimation(std::move(execution));
+        binding.window.addAnimation(std::move(execution));
 
         return *this;
     }
@@ -511,19 +538,26 @@ struct RunTarget {
 
 struct Run {
 
-    Window& window;
+    struct Binding {
+        Window& window;
+    } binding;
 
     explicit Run(Window& window)
-        : window(window) {}
+        : binding{window} {}
 
     template <typename T>
     RunTarget<T> operator<<(T& object) {
         static_assert(
+            !std::is_const_v<T>,
+            "Pixel::UI::Run cannot animate a const object"
+        );
+        static_assert(
             IsAnimationTargetV<T>,
-            "Pixel::UI::Run supports only Frame, Button and OBJ::Shape"
+            "Pixel::UI::Run supports only Frame, Button, OBJ::Shape "
+        "and Shape-derived types such as OBJ::Polygon"
         );
 
-        return {window, object};
+        return {{binding.window, object}};
     }
 };
 

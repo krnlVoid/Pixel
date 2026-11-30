@@ -5,6 +5,7 @@
 #include "shell_parser.hpp"
 
 #include "../src/IO/text.hpp"
+#include "../src/IO/control.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -16,6 +17,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -29,75 +31,100 @@ struct Value {
         String,
         Number,
         Boolean
-    } type = Type::String;
+    };
 
-    std::string text;
-    double number = 0.0;
-    bool boolean = false;
+    struct Data {
+        Type type = Type::String;
+        std::string text;
+        double number = 0.0;
+        bool boolean = false;
+    } data;
 
     static Value stringValue(std::string value) {
         Value result;
-        result.type = Type::String;
-        result.text = std::move(value);
+        result.data.type = Type::String;
+        result.data.text = std::move(value);
         return result;
     }
 
     static Value numberValue(double value) {
         Value result;
-        result.type = Type::Number;
-        result.number = value;
+        result.data.type = Type::Number;
+        result.data.number = value;
         return result;
     }
 
     static Value booleanValue(bool value) {
         Value result;
-        result.type = Type::Boolean;
-        result.boolean = value;
+        result.data.type = Type::Boolean;
+        result.data.boolean = value;
         return result;
     }
 
     std::string str() const {
-        switch (type) {
+        switch (data.type) {
             case Type::Number: {
                 std::ostringstream out;
-                out << number;
+                out << data.number;
                 return out.str();
             }
             case Type::Boolean:
-                return boolean ? "true" : "false";
+                return data.boolean ? "true" : "false";
             case Type::String:
             default:
-                return text;
+                return data.text;
         }
     }
 
     bool truthy() const {
-        switch (type) {
+        switch (data.type) {
             case Type::Number:
-                return number != 0.0;
+                return data.number != 0.0;
             case Type::Boolean:
-                return boolean;
+                return data.boolean;
             case Type::String:
             default:
-                return !text.empty();
+                return !data.text.empty();
         }
     }
 };
 
 struct ExecutionResult {
-    std::vector<std::string> lines;
-    bool success = true;
+    struct Outcome {
+        std::vector<std::string> lines;
+        bool success = true;
 
-    // 'cls' clears output that has already been printed. Queued output from
-    // earlier statements in the same submission must be cleared as well,
-    // otherwise "help && cls" would print help after the screen was cleared.
-    bool clearOutput = false;
+        // 'cls' clears output that has already been printed. Queued output
+        // from earlier statements in the same submission must be cleared as
+        // well, otherwise "help && cls" prints help after the screen clears.
+        bool clearOutput = false;
+    } outcome;
+
+    ExecutionResult() = default;
+    ExecutionResult(
+        std::vector<std::string> lines,
+        bool success,
+        bool clearOutput = false
+    ) : outcome{std::move(lines), success, clearOutput} {}
 };
 
 enum class SubmitResult {
     Executed,
     NeedMore,
     Done
+};
+
+// submitDetailed() exposes the clear flag that 'cls' / 'clear' set. submit()
+// keeps returning only the SubmitResult for existing callers.
+struct SubmitOutcome {
+    struct Outcome {
+        SubmitResult result = SubmitResult::Done;
+        bool clearOutput = false;
+    } outcome;
+
+    SubmitOutcome() = default;
+    SubmitOutcome(SubmitResult result, bool clearOutput)
+        : outcome{result, clearOutput} {}
 };
 
 inline std::string currentWorkingDirectory() {
@@ -115,27 +142,154 @@ inline std::string currentWorkingDirectory() {
 }
 
 struct Session {
-    std::unordered_map<std::string, Value> variables;
-    std::vector<std::string> history;
-    std::size_t historyPosition = 0;
+    struct Variables {
+        std::unordered_map<std::string, Value> values;
+    } variables;
 
-    std::deque<std::string> output;
-    std::string input;
-    std::string pending;
+    struct History {
+        std::vector<std::string> entries;
+        std::size_t position = 0;
+    } history;
 
-    bool continuing = false;
-    bool done = false;
+    struct Io {
+        std::deque<std::string> output;
+        std::string input;
+        std::string pending;
+    } io;
+
+    struct State {
+        bool continuing = false;
+        bool done = false;
+    } state;
+
+    // Pixel-Control-Plane state: every Session publishes itself and remembers
+    // the process it is currently controlling from a `pixel attach` command.
+    struct Control {
+        std::string id;
+        std::string target;
+        std::string targetName;
+    } control;
 
     // cd is a session builtin: the embedding process never changes its own
     // current directory, but every spawned command starts here.
-    std::string workingDirectory = currentWorkingDirectory();
-    std::string previousDirectory;
+    struct Directory {
+        std::string working = currentWorkingDirectory();
+        std::string previous;
+    } directory;
 
     static constexpr std::size_t maxOutputLines =
         Pixel::IO::TextOutput::maxLines;
 
+    // Control lambdas capture `this` and each instance owns one registry id.
+    // Copying (or moving) would leave those callbacks pointing at the original
+    // object and both instances sharing a single registration.
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    Session(Session&&) = delete;
+    Session& operator=(Session&&) = delete;
+
+    Session() {
+        control.id = Pixel::Control::registry().add("session");
+
+        Pixel::Control::registry().expose(
+            control.id, "input",
+            [this] { return io.input; },
+            [this](const std::string& value) {
+                io.input = value;
+                return true;
+            }
+        );
+        Pixel::Control::registry().expose(
+            control.id, "workingDirectory",
+            [this] { return directory.working; }
+        );
+        Pixel::Control::registry().expose(
+            control.id, "pending", [this] { return io.pending; }
+        );
+        Pixel::Control::registry().expose(
+            control.id, "continuing",
+            [this] { return std::to_string(state.continuing); }
+        );
+        Pixel::Control::registry().expose(
+            control.id, "done",
+            [this] { return std::to_string(state.done); },
+            [this](const std::string& value) {
+                state.done = value == "1" || value == "true";
+                return true;
+            }
+        );
+        Pixel::Control::registry().expose(
+            control.id, "historySize",
+            [this] { return std::to_string(history.entries.size()); }
+        );
+        Pixel::Control::registry().expose(
+            control.id, "outputLines",
+            [this] { return std::to_string(io.output.size()); }
+        );
+        Pixel::Control::registry().expose(
+            control.id, "target",
+            [this] {
+                return control.targetName.empty()
+                    ? std::string()
+                    : control.targetName;
+            }
+        );
+
+        Pixel::Control::registry().action(
+            control.id, "submit",
+            [this](const std::vector<std::string>& args) {
+                const std::string line =
+                    Pixel::Control::detail::joinWords(args, 0);
+                const SubmitResult result = submit(line);
+
+                switch (result) {
+                    case SubmitResult::Done: return std::string("done");
+                    case SubmitResult::NeedMore: return std::string("more");
+                    case SubmitResult::Executed:
+                    default: return std::string("executed");
+                }
+            }
+        );
+        Pixel::Control::registry().action(
+            control.id, "variable",
+            [this](const std::vector<std::string>& args) {
+                if (args.empty())
+                    return std::string("error: usage variable <name> [value]");
+
+                std::string name = args[0];
+
+                if (name.size() > 2 && name.front() == '$' &&
+                    name[1] == '{' && name.back() == '}')
+                    name = name.substr(2, name.size() - 3);
+                else if (!name.empty() && name.front() == '$')
+                    name.erase(name.begin());
+
+                if (args.size() == 1) {
+                    auto it = variables.values.find(name);
+
+                    if (it == variables.values.end())
+                        return std::string("error: unknown variable ") + name;
+
+                    return it->second.str();
+                }
+
+                const std::string value =
+                    Pixel::Control::detail::joinWords(args, 1);
+                variables.values[name] = Value::stringValue(value);
+                return value;
+            }
+        );
+
+        Pixel::Control::registry().log(control.id + " created");
+    }
+
+    ~Session() {
+        Pixel::Control::registry().log(control.id + " destroyed");
+        Pixel::Control::registry().remove(control.id);
+    }
+
     void print(std::string line) {
-        Pixel::IO::appendLine(output, std::move(line), maxOutputLines);
+        Pixel::IO::appendLine(io.output, std::move(line), maxOutputLines);
     }
 
     void error(const std::string& message) {
@@ -143,33 +297,66 @@ struct Session {
     }
 
     void historyBack() {
-        if (history.empty())
+        if (history.entries.empty())
             return;
 
-        if (historyPosition > 0)
-            --historyPosition;
+        if (history.position > 0)
+            --history.position;
 
-        input = history[historyPosition];
+        io.input = history.entries[history.position];
     }
 
     void historyForward() {
-        if (history.empty())
+        if (history.entries.empty())
             return;
 
-        if (historyPosition + 1 < history.size()) {
-            ++historyPosition;
-            input = history[historyPosition];
+        if (history.position + 1 < history.entries.size()) {
+            ++history.position;
+            io.input = history.entries[history.position];
         } else {
-            historyPosition = history.size();
-            input.clear();
+            history.position = history.entries.size();
+            io.input.clear();
         }
     }
 
     std::vector<std::string> visibleLines(std::size_t count) const {
-        return Pixel::IO::visibleLines(output, count);
+        return Pixel::IO::visibleLines(io.output, count);
     }
 
+    SubmitOutcome submitDetailed(const std::string& line, bool echo = true);
+
+    // Compatibility: submit() keeps returning only SubmitResult, so it loses
+    // the clear flag of `cls` / `clear`. Canonical path: Session::Submit::run()
+    // or Shell::Execution::run(), both of which return the full SubmitOutcome.
     SubmitResult submit(const std::string& line, bool echo = true);
+
+    // Structured API: session state is grouped by what it does. Definitions
+    // live in shell.hpp; the old public fields and methods stay unchanged.
+    struct Submit {
+        static SubmitOutcome detailed(
+            Session&, const std::string&, bool echo = false
+        );
+        static SubmitOutcome run(
+            Session&, const std::string&, bool echo = false
+        );
+        static bool done(const Session&);
+    };
+
+    struct Output {
+        static std::size_t count(const Session&);
+        static std::string last(const Session&);
+        static void clear(Session&);
+    };
+
+    struct HistoryAccess {
+        static std::size_t count(const Session&);
+        static std::string previous(const Session&);
+    };
+
+    struct Location {
+        static std::string current(const Session&);
+        static std::string earlier(const Session&);
+    };
 };
 
 namespace Detail {
@@ -208,9 +395,9 @@ inline std::string variableName(const std::string& token) {
 
 inline Value lookup(const Session& session, const std::string& name) {
     const std::string key = variableName(name);
-    const auto found = session.variables.find(key);
+    const auto found = session.variables.values.find(key);
 
-    if (found != session.variables.end())
+    if (found != session.variables.values.end())
         return found->second;
 
     if (const char* environment = std::getenv(key.c_str()))
@@ -219,13 +406,24 @@ inline Value lookup(const Session& session, const std::string& name) {
     return Value::stringValue("");
 }
 
-inline std::string expandWord(const std::string& word, const Session& session) {
-    if (!word.empty() && word.front() == '$')
-        return lookup(session, word).str();
-
+// Expands every "$name" / "${name}" occurrence, including when the variable
+// is followed by plain text ("$HOME/bin"). Backslash escapes are only removed
+// when the word is being materialised as data (builtins and alias arguments);
+// the original command source keeps them for /bin/sh.
+inline std::string expandWord(
+    const std::string& word,
+    const Session& session,
+    bool processEscapes = true
+) {
     std::string result;
 
     for (std::size_t i = 0; i < word.size();) {
+        if (processEscapes && word[i] == '\\' && i + 1 < word.size()) {
+            result.push_back(word[i + 1]);
+            i += 2;
+            continue;
+        }
+
         if (word[i] != '$' || i + 1 >= word.size()) {
             result.push_back(word[i]);
             ++i;
@@ -235,16 +433,26 @@ inline std::string expandWord(const std::string& word, const Session& session) {
         std::size_t end = i + 1;
 
         if (word[end] == '{') {
-            while (end < word.size() && word[end] != '}')
-                ++end;
+            const std::size_t close = word.find('}', end + 1);
 
-            if (end < word.size())
-                ++end;
+            if (close == std::string::npos) {
+                result.push_back('$');
+                ++i;
+                continue;
+            }
+
+            end = close + 1;
         } else {
             while (end < word.size() &&
                    (std::isalnum(static_cast<unsigned char>(word[end])) != 0 ||
                     word[end] == '_'))
                 ++end;
+
+            if (end == i + 1) {
+                result.push_back('$');
+                ++i;
+                continue;
+            }
         }
 
         result += lookup(session, word.substr(i, end - i)).str();
@@ -265,7 +473,7 @@ public:
     Value evaluate() {
         const Value result = parseOr();
 
-        if (!failed_ && peek().kind != TokenKind::End)
+        if (!failed_ && peek().identity.kind != TokenKind::End)
             fail("unexpected token in expression");
 
         return result;
@@ -292,7 +500,7 @@ private:
     }
 
     bool isSymbol(const char* text) const {
-        return peek().kind == TokenKind::Symbol && peek().text == text;
+        return peek().identity.kind == TokenKind::Symbol && peek().content.text == text;
     }
 
     bool match(const char* text) {
@@ -370,7 +578,7 @@ private:
 
         while (isSymbol("<") || isSymbol("<=") ||
                isSymbol(">") || isSymbol(">=")) {
-            const std::string op = peek().text;
+            const std::string op = peek().content.text;
             advance();
 
             const Value right = parseAdditive();
@@ -459,28 +667,28 @@ private:
     Value parsePrimary() {
         const Token token = peek();
 
-        if (token.kind == TokenKind::Number) {
+        if (token.identity.kind == TokenKind::Number) {
             ++position_;
             double value = 0.0;
-            parseNumber(token.text, value);
+            parseNumber(token.content.text, value);
             return Value::numberValue(value);
         }
 
-        if (token.kind == TokenKind::String) {
+        if (token.identity.kind == TokenKind::String) {
             ++position_;
-            return Value::stringValue(token.text);
+            return Value::stringValue(token.content.text);
         }
 
-        if (token.kind == TokenKind::Identifier) {
+        if (token.identity.kind == TokenKind::Identifier) {
             ++position_;
 
-            if (token.text == "true")
+            if (token.content.text == "true")
                 return Value::booleanValue(true);
 
-            if (token.text == "false")
+            if (token.content.text == "false")
                 return Value::booleanValue(false);
 
-            return lookup(session_, token.text);
+            return lookup(session_, token.content.text);
         }
 
         if (isSymbol("(")) {
@@ -498,7 +706,7 @@ private:
     }
 
     void advance() {
-        if (peek().kind != TokenKind::End)
+        if (peek().identity.kind != TokenKind::End)
             ++position_;
     }
 };
@@ -522,10 +730,17 @@ inline std::vector<std::string> expandedWords(
     const Session& session
 ) {
     std::vector<std::string> result;
-    result.reserve(command.words.size());
+    result.reserve(command.content.words.size());
 
-    for (const Word& word : command.words)
-        result.push_back(expandWord(word.text, session));
+    for (const Word& word : command.content.words) {
+        // Single quotes are literal data: no variable expansion and no
+        // backslash unescaping. Double-quoted and unquoted words still expand.
+        result.push_back(
+            word.content.quote == QuoteKind::Single
+                ? word.content.text
+                : expandWord(word.content.text, session)
+        );
+    }
 
     return result;
 }
@@ -543,23 +758,129 @@ inline std::string joinArguments(const std::vector<std::string>& args) {
 }
 
 inline std::string commandSource(const Command& command) {
-    if (!command.source.empty())
-        return command.source;
+    if (!command.content.source.empty())
+        return command.content.source;
 
     std::vector<std::string> parts;
-    parts.reserve(command.words.size());
+    parts.reserve(command.content.words.size());
 
-    for (const Word& word : command.words)
-        parts.push_back(Pixel::IO::quoteArgument(word.text));
+    for (const Word& word : command.content.words)
+        parts.push_back(Pixel::IO::quoteArgument(word.content.text));
 
     return joinArguments(parts);
 }
 
+// Quote-aware scan for shell operators. An operator inside '...' or "..." is
+// argument data: it must not turn an alias translation into a redirection or a
+// command separator. Backslash-escaped characters are skipped for the same
+// reason.
+inline std::size_t shellOperatorStart(const std::string& source) {
+    char quote = '\0';
+
+    for (std::size_t i = 0; i < source.size(); ++i) {
+        const char c = source[i];
+
+        if (quote != '\0') {
+            if (c == '\\' && quote == '"' && i + 1 < source.size()) {
+                ++i;
+                continue;
+            }
+
+            if (c == quote)
+                quote = '\0';
+
+            continue;
+        }
+
+        if (c == '\'' || c == '"') {
+            quote = c;
+            continue;
+        }
+
+        if (c == '\\' && i + 1 < source.size()) {
+            ++i;
+            continue;
+        }
+
+        if (c == '>' || c == '<' || c == '&' || c == ';' || c == '`')
+            return i;
+
+        if (c == '|' && i + 1 < source.size() && source[i + 1] == '|')
+            return i;
+    }
+
+    return std::string::npos;
+}
+
+// Same idea for the "does this need /bin/sh" decision: quoted glob characters
+// and redirections are data, while command substitutions in double quotes are
+// still real shell syntax.
+inline bool shellSourceHasMetacharacters(const std::string& source) {
+    char quote = '\0';
+
+    for (std::size_t i = 0; i < source.size(); ++i) {
+        const char c = source[i];
+
+        if (quote == '\'') {
+            if (c == '\'')
+                quote = '\0';
+            continue;
+        }
+
+        if (quote == '"') {
+            if (c == '\\' && i + 1 < source.size()) {
+                ++i;
+                continue;
+            }
+
+            if (c == '"') {
+                quote = '\0';
+                continue;
+            }
+
+            if (c == '`' ||
+                (c == '$' && i + 1 < source.size() && source[i + 1] == '('))
+                return true;
+
+            continue;
+        }
+
+        if (c == '\'' || c == '"') {
+            quote = c;
+            continue;
+        }
+
+        if (c == '\\' && i + 1 < source.size()) {
+            ++i;
+            continue;
+        }
+
+        switch (c) {
+            case '>':
+            case '<':
+            case '&':
+            case ';':
+            case '`':
+            case '*':
+            case '?':
+            case '[':
+            case ']':
+            case '(':
+            case ')':
+                return true;
+            default:
+                break;
+        }
+    }
+
+    return false;
+}
+
 inline bool needsRealShell(const Command& command) {
     // '|', '&&' and '||' are parsed by Pixel, so they are no longer part of a
-    // single command source. Everything else that looks like a shell operator
-    // is still handed to /bin/sh -c.
-    return Pixel::IO::hasShellMetacharacters(command.source);
+    // single command source. Everything else that is real shell syntax is
+    // handed to /bin/sh -c; the same characters inside quotes are data.
+    return shellSourceHasMetacharacters(command.content.source);
 }
 
 enum class BuiltinKind {
@@ -572,7 +893,8 @@ enum class BuiltinKind {
     Set,
     Exit,
     True,
-    False
+    False,
+    Control
 };
 
 inline BuiltinKind builtinKind(const std::string& name) {
@@ -594,6 +916,8 @@ inline BuiltinKind builtinKind(const std::string& name) {
         return BuiltinKind::True;
     if (name == "false")
         return BuiltinKind::False;
+    if (name == "pixel" || name == "control")
+        return BuiltinKind::Control;
 
     return BuiltinKind::None;
 }
@@ -700,24 +1024,13 @@ inline std::string aliasBase(
     return {};
 }
 
-inline std::size_t shellOperatorStart(const std::string& source) {
-    std::size_t position = source.find_first_of("><&;`");
-
-    const std::size_t logicalOr = source.find("||");
-    if (logicalOr != std::string::npos &&
-        (position == std::string::npos || logicalOr < position))
-        position = logicalOr;
-
-    return position;
-}
-
 inline std::string translateCommandLine(
     const Command& command,
     const Session& session
 ) {
     const std::string source = commandSource(command);
 
-    if (command.words.empty())
+    if (command.content.words.empty())
         return source;
 
     const std::vector<std::string> args = expandedWords(command, session);
@@ -742,12 +1055,12 @@ inline std::string translateCommandLine(
     std::size_t wordLimit = args.size();
 
     if (operatorPosition != std::string::npos &&
-        !command.words.empty()) {
-        const std::size_t wordBase = command.words.front().start;
+        !command.content.words.empty()) {
+        const std::size_t wordBase = command.content.words.front().location.start;
 
-        for (std::size_t i = 0; i < command.words.size(); ++i) {
-            if (command.words[i].start >= wordBase &&
-                command.words[i].start - wordBase >= operatorPosition) {
+        for (std::size_t i = 0; i < command.content.words.size(); ++i) {
+            if (command.content.words[i].location.start >= wordBase &&
+                command.content.words[i].location.start - wordBase >= operatorPosition) {
                 wordLimit = i;
                 break;
             }
@@ -844,6 +1157,61 @@ inline std::string translateCommandLine(
     return result;
 }
 
+// A pipeline can be handed to one /bin/sh -c only when each stage has a shell
+// equivalent. Pixel-only builtins (help, cls, pixel, ...) keep the sequential
+// in-process path below.
+inline bool stageCanRunInShell(const Command& command, const Session& session) {
+    const std::vector<std::string> args = expandedWords(command, session);
+
+    if (args.empty())
+        return false;
+
+    switch (builtinKind(lower(args.front()))) {
+        case BuiltinKind::None:
+        case BuiltinKind::Echo:
+        case BuiltinKind::True:
+        case BuiltinKind::False:
+            return true;
+        default:
+            return false;
+    }
+}
+
+inline std::string pipelineStageLine(
+    const Command& command,
+    const Session& session
+) {
+    const std::string source = commandSource(command);
+    const std::vector<std::string> args = expandedWords(command, session);
+
+    if (args.empty())
+        return source;
+
+    const std::string name = lower(args.front());
+
+    if (!aliasBase(name, args).empty())
+        return translateCommandLine(command, session);
+
+    // Globbing, redirections and command substitutions have to be evaluated
+    // by the real shell, so those stages keep their original source.
+    if (shellSourceHasMetacharacters(source))
+        return source;
+
+    std::string program = args.front();
+
+    if (name == "write-output" || name == "write-host")
+        program = "echo";
+
+    std::vector<std::string> parts;
+    parts.reserve(args.size());
+    parts.push_back(Pixel::IO::quoteArgument(program));
+
+    for (std::size_t i = 1; i < args.size(); ++i)
+        parts.push_back(Pixel::IO::quoteArgument(args[i]));
+
+    return joinArguments(parts);
+}
+
 inline std::vector<std::string> buildEnvironment(const Session& session) {
     std::vector<std::string> environment;
 
@@ -868,7 +1236,7 @@ inline std::vector<std::string> buildEnvironment(const Session& session) {
             *found = prefix + value;
     };
 
-    for (const auto& entry : session.variables) {
+    for (const auto& entry : session.variables.values) {
         if (entry.first.empty() ||
             entry.first.find('=') != std::string::npos)
             continue;
@@ -876,8 +1244,8 @@ inline std::vector<std::string> buildEnvironment(const Session& session) {
         replace(entry.first, entry.second.str());
     }
 
-    if (!session.workingDirectory.empty())
-        replace("PWD", session.workingDirectory);
+    if (!session.directory.working.empty())
+        replace("PWD", session.directory.working);
 
     return environment;
 }
@@ -935,8 +1303,8 @@ inline ExecutionResult runSystem(
         ::close(outputPipe[0]);
         ::close(outputPipe[1]);
 
-        if (!session.workingDirectory.empty() &&
-            ::chdir(session.workingDirectory.c_str()) != 0)
+        if (!session.directory.working.empty() &&
+            ::chdir(session.directory.working.c_str()) != 0)
             ::_exit(126);
 
         ::execve("/bin/sh", argv, envp.data());
@@ -1060,6 +1428,220 @@ inline std::string canonicalDirectory(const std::string& path) {
     return path;
 }
 
+inline ExecutionResult runControl(
+    const std::vector<std::string>& args,
+    Session& session
+) {
+    static const std::string usage =
+        "usage: pixel targets | attach <name|pid|path> | detach | status | "
+        "info | objects | fields [id] | get <ref> | set <ref> <value> | "
+        "call <ref> [args] | logs [count] | raw <request>";
+
+    if (args.empty())
+        return {{usage}, true};
+
+    const std::string subcommand = lower(args.front());
+
+    if (subcommand == "help") {
+        return {{usage}, true};
+    }
+
+    if (subcommand == "targets" || subcommand == "ls") {
+        const std::vector<Pixel::Control::Target> targets =
+            Pixel::Control::discoverTargets();
+        std::vector<std::string> lines;
+
+        for (const Pixel::Control::Target& target : targets) {
+            lines.push_back(
+                target.identity.name + " " + std::to_string(target.identity.pid) + " " +
+                target.identity.path
+            );
+        }
+
+        if (lines.empty())
+            lines.push_back("no running Pixel-Control-Plane targets found");
+
+        return {std::move(lines), true};
+    }
+
+    if (subcommand == "attach") {
+        const std::string query =
+            Pixel::Control::detail::joinWords(args, 1);
+
+        if (query.empty())
+            return {{"error: " + usage}, false};
+
+        const std::vector<Pixel::Control::Target> targets =
+            Pixel::Control::discoverTargets();
+
+        auto attach = [&](const Pixel::Control::Target& target) {
+            session.control.target = target.identity.path;
+            session.control.targetName = target.identity.name;
+        };
+
+        // Exact pid, path and name wins before a substring search so that a
+        // short query cannot attach to an unrelated process.
+        for (const Pixel::Control::Target& target : targets) {
+            if (target.identity.name == query || target.identity.path == query ||
+                std::to_string(target.identity.pid) == query) {
+                attach(target);
+                return {{
+                    "attached " + target.identity.name + " " +
+                    std::to_string(target.identity.pid)
+                }, true};
+            }
+        }
+
+        for (const Pixel::Control::Target& target : targets) {
+            if (target.identity.name.find(query) == std::string::npos)
+                continue;
+
+            attach(target);
+            return {{
+                "attached " + target.identity.name + " " +
+                std::to_string(target.identity.pid)
+            }, true};
+        }
+
+        return {{"error: no Pixel target matches " + query}, false};
+    }
+
+    if (subcommand == "detach") {
+        const bool wasAttached = !session.control.target.empty();
+        session.control.target.clear();
+        session.control.targetName.clear();
+        return {{
+            wasAttached ? "detached" : "error: no target attached"
+        }, wasAttached};
+    }
+
+    if (subcommand == "status") {
+        if (session.control.target.empty())
+            return {{"no target attached"}, true};
+
+        return {{
+            session.control.targetName + " " + session.control.target
+        }, true};
+    }
+
+    // Read-only commands can fall back to this process's registry when no
+    // target is attached: the data is already local, so no request is needed.
+    const bool localRead = subcommand == "info" || subcommand == "objects" ||
+                           subcommand == "fields" || subcommand == "get" ||
+                           subcommand == "logs";
+
+    if (session.control.target.empty() && !localRead)
+        return {{"error: attach to a Pixel process first"}, false};
+
+    if (session.control.target.empty()) {
+        Pixel::Control::Registry& local = Pixel::Control::registry();
+
+        if (subcommand == "info") {
+            std::vector<std::string> lines = {
+                "PROCESS " + Pixel::Control::encode(local.processName()) + " " +
+                std::to_string(static_cast<long long>(::getpid()))
+            };
+            const std::vector<std::string> objects = local.objectLines();
+            lines.push_back(
+                "OBJECTS " + std::to_string(objects.size())
+            );
+            lines.insert(lines.end(), objects.begin(), objects.end());
+            return {std::move(lines), true};
+        }
+
+        if (subcommand == "objects")
+            return {local.objectLines(), true};
+
+        if (subcommand == "fields")
+            return {
+                local.fieldLines(args.size() > 1 ? args[1] : std::string()),
+                true
+            };
+
+        if (subcommand == "get") {
+            if (args.size() < 2)
+                return {{"error: " + usage}, false};
+
+            const Pixel::Control::Registry::ReadResult read =
+                local.read(Pixel::Control::decode(args[1]));
+            return {
+                {read.outcome.ok ? read.outcome.value
+                                 : "error: " + read.outcome.value},
+                read.outcome.ok
+            };
+        }
+
+        std::size_t count = 20;
+
+        if (args.size() > 1) {
+            try {
+                count = static_cast<std::size_t>(std::stoul(args[1]));
+            } catch (const std::exception&) {
+                count = 20;
+            }
+        }
+
+        return {local.logLines(count), true};
+    }
+
+    std::string request;
+
+    if (subcommand == "info") {
+        request = "INFO";
+    } else if (subcommand == "objects") {
+        request = "OBJECTS";
+    } else if (subcommand == "fields") {
+        request = "FIELDS";
+
+        if (args.size() > 1)
+            request += " " + args[1];
+    } else if (subcommand == "get") {
+        if (args.size() < 2)
+            return {{"error: " + usage}, false};
+
+        request = "GET " + args[1];
+    } else if (subcommand == "set") {
+        if (args.size() < 3)
+            return {{"error: " + usage}, false};
+
+        request = "SET " + args[1] + " " +
+            Pixel::Control::encode(
+                Pixel::Control::detail::joinWords(args, 2)
+            );
+    } else if (subcommand == "call") {
+        if (args.size() < 2)
+            return {{"error: " + usage}, false};
+
+        request = "CALL " + args[1];
+
+        for (std::size_t i = 2; i < args.size(); ++i)
+            request += " " + Pixel::Control::encode(args[i]);
+    } else if (subcommand == "logs") {
+        request = "LOGS";
+
+        if (args.size() > 1)
+            request += " " + args[1];
+    } else if (subcommand == "raw") {
+        request = Pixel::Control::detail::joinWords(args, 1);
+
+        if (request.empty())
+            return {{"error: " + usage}, false};
+    } else {
+        return {{"error: unknown pixel command " + args[0]}, false};
+    }
+
+    const Pixel::Control::RequestResult response =
+        Pixel::Control::request(session.control.target, request);
+
+    if (response.response.lines.empty())
+        return {{response.response.ok ? std::vector<std::string> {"ok"}
+                             : std::vector<std::string> {
+                                   "error: control request failed"
+                               }}, response.response.ok};
+
+    return {response.response.lines, response.response.ok};
+}
+
 inline ExecutionResult runBuiltin(
     BuiltinKind kind,
     const std::vector<std::string>& args,
@@ -1074,10 +1656,10 @@ inline ExecutionResult runBuiltin(
 
 
         case BuiltinKind::Pwd:
-            return {{session.workingDirectory}, true};
+            return {{session.directory.working}, true};
 
         case BuiltinKind::Clear:
-            session.output.clear();
+            session.io.output.clear();
             return {{}, true, true};
 
         case BuiltinKind::Help: {
@@ -1099,25 +1681,37 @@ inline ExecutionResult runBuiltin(
         }
 
         case BuiltinKind::Set: {
+            std::vector<std::string> errors;
+            bool allValid = true;
+
             for (const std::string& arg : args) {
                 const std::size_t equals = arg.find('=');
 
-                if (equals == std::string::npos)
-                    return {{"error: use set name=value"}, false};
+                if (equals == std::string::npos || equals == 0) {
+                    errors.push_back("error: use set name=value: " + arg);
+                    allValid = false;
+                    continue;
+                }
 
                 const std::string name =
                     variableName(arg.substr(0, equals));
                 const std::string value =
                     expandWord(arg.substr(equals + 1), session);
 
-                session.variables[name] = Value::stringValue(value);
+                if (name.empty()) {
+                    errors.push_back("error: invalid variable name: " + arg);
+                    allValid = false;
+                    continue;
+                }
+
+                session.variables.values[name] = Value::stringValue(value);
             }
 
-            return {{}, true};
+            return {std::move(errors), allValid};
         }
 
         case BuiltinKind::Exit:
-            session.done = true;
+            session.state.done = true;
             return {{}, true};
 
         case BuiltinKind::True:
@@ -1126,20 +1720,23 @@ inline ExecutionResult runBuiltin(
         case BuiltinKind::False:
             return {{}, false};
 
+        case BuiltinKind::Control:
+            return runControl(args, session);
+
         case BuiltinKind::Cd: {
             std::string target = args.empty()
                 ? (std::getenv("HOME") != nullptr ? std::getenv("HOME") : "/")
                 : args.front();
 
             if (target == "-") {
-                if (session.previousDirectory.empty())
+                if (session.directory.previous.empty())
                     return {{"error: no previous directory"}, false};
-                target = session.previousDirectory;
+                target = session.directory.previous;
             }
 
             if (!target.empty() && target.front() != '/' &&
-                !session.workingDirectory.empty()) {
-                target = session.workingDirectory + "/" + target;
+                !session.directory.working.empty()) {
+                target = session.directory.working + "/" + target;
             }
 
             struct stat info {};
@@ -1148,11 +1745,11 @@ inline ExecutionResult runBuiltin(
 
             const std::string resolved = canonicalDirectory(target);
 
-            if (resolved.empty() || resolved == session.workingDirectory)
+            if (resolved.empty() || resolved == session.directory.working)
                 return {{}, true};
 
-            session.previousDirectory = session.workingDirectory;
-            session.workingDirectory = resolved;
+            session.directory.previous = session.directory.working;
+            session.directory.working = resolved;
             return {{}, true};
         }
 
@@ -1167,7 +1764,7 @@ inline ExecutionResult executeCommand(
     const std::vector<std::string>& input,
     Session& session
 ) {
-    if (command.words.empty())
+    if (command.content.words.empty())
         return {{"error: empty command"}, false};
 
     const std::vector<std::string> args = expandedWords(command, session);
@@ -1194,21 +1791,52 @@ inline ExecutionResult executePipeline(
     const std::vector<std::string>& input,
     Session& session
 ) {
+    if (pipeline.empty())
+        return {{"error: empty command"}, false};
+
+    // Multi-stage pipelines must stream: running each stage to completion and
+    // buffering its output makes "yes | head -n 1" hang forever. Translate the
+    // whole chain into one /bin/sh -c invocation so the kernel wires the stages
+    // together with real pipes. Session variables are still exported by
+    // runSystem(), so "$name" keeps working in every stage.
+    if (pipeline.size() > 1) {
+        bool allShell = true;
+
+        for (const Command& command : pipeline) {
+            if (!stageCanRunInShell(command, session)) {
+                allShell = false;
+                break;
+            }
+        }
+
+        if (allShell) {
+            std::string line;
+
+            for (std::size_t i = 0; i < pipeline.size(); ++i) {
+                if (i)
+                    line += " | ";
+                line += pipelineStageLine(pipeline[i], session);
+            }
+
+            return runSystem(line, input, session);
+        }
+    }
+
     std::vector<std::string> current = input;
     bool success = true;
     bool clearOutput = false;
 
     for (const Command& command : pipeline) {
         ExecutionResult result = executeCommand(command, current, session);
-        clearOutput = clearOutput || result.clearOutput;
+        clearOutput = clearOutput || result.outcome.clearOutput;
 
-        if (!result.success) {
+        if (!result.outcome.success) {
             success = false;
-            current = std::move(result.lines);
+            current = std::move(result.outcome.lines);
             break;
         }
 
-        current = std::move(result.lines);
+        current = std::move(result.outcome.lines);
     }
 
     if (clearOutput)
@@ -1230,26 +1858,26 @@ inline ExecutionResult executeStatement(
 ) {
     ExecutionResult result;
 
-    switch (statement.kind) {
+    switch (statement.classification.kind) {
         case Statement::Kind::Command:
-            return executePipeline(statement.pipeline, input, session);
+            return executePipeline(statement.pipeline.commands, input, session);
 
         case Statement::Kind::Assignment: {
-            if (!statement.assignmentValue)
+            if (!statement.assignment.value)
                 return result;
 
             std::string error;
             const Value value = evaluateExpression(
-                statement.assignmentValue->tokens,
+                statement.assignment.value->content.tokens,
                 session,
                 &error
             );
 
             if (!error.empty()) {
-                result.lines.push_back("error: " + error);
-                result.success = false;
+                result.outcome.lines.push_back("error: " + error);
+                result.outcome.success = false;
             } else {
-                session.variables[variableName(statement.assignmentName)] =
+                session.variables.values[variableName(statement.assignment.name)] =
                     value;
             }
 
@@ -1257,73 +1885,73 @@ inline ExecutionResult executeStatement(
         }
 
         case Statement::Kind::If: {
-            if (!statement.ifStatement ||
-                !statement.ifStatement->condition)
+            if (!statement.branch.statement ||
+                !statement.branch.statement->condition.expression)
                 return result;
 
             std::string error;
             const Value condition = evaluateExpression(
-                statement.ifStatement->condition->tokens,
+                statement.branch.statement->condition.expression->content.tokens,
                 session,
                 &error
             );
 
             if (!error.empty()) {
-                result.lines.push_back("error: " + error);
-                result.success = false;
+                result.outcome.lines.push_back("error: " + error);
+                result.outcome.success = false;
                 return result;
             }
 
             const Block& branch = condition.truthy()
-                ? statement.ifStatement->thenBlock
-                : statement.ifStatement->elseBlock;
+                ? statement.branch.statement->branches.thenBlock
+                : statement.branch.statement->branches.elseBlock;
 
             return executeBlock(branch, input, session);
         }
 
         case Statement::Kind::Chain: {
-            if (!statement.chainLeft || !statement.chainRight)
+            if (!statement.chain.left || !statement.chain.right)
                 return result;
 
             ExecutionResult left = executeStatement(
-                *statement.chainLeft,
+                *statement.chain.left,
                 input,
                 session
             );
 
-            result.lines = left.lines;
-            result.success = left.success;
-            result.clearOutput = left.clearOutput;
+            result.outcome.lines = left.outcome.lines;
+            result.outcome.success = left.outcome.success;
+            result.outcome.clearOutput = left.outcome.clearOutput;
 
-            if (session.done)
+            if (session.state.done)
                 return result;
 
             const bool runRight =
-                statement.chainOperator == ChainOperator::And
-                    ? left.success
-                    : !left.success;
+                statement.classification.chainOperator == ChainOperator::And
+                    ? left.outcome.success
+                    : !left.outcome.success;
 
             if (!runRight)
                 return result;
 
             ExecutionResult right = executeStatement(
-                *statement.chainRight,
+                *statement.chain.right,
                 {},
                 session
             );
 
-            if (right.clearOutput) {
-                result.lines.clear();
-                result.clearOutput = true;
+            if (right.outcome.clearOutput) {
+                result.outcome.lines.clear();
+                result.outcome.clearOutput = true;
             }
 
-            result.lines.insert(
-                result.lines.end(),
-                right.lines.begin(),
-                right.lines.end()
+            result.outcome.lines.insert(
+                result.outcome.lines.end(),
+                right.outcome.lines.begin(),
+                right.outcome.lines.end()
             );
 
-            result.success = right.success;
+            result.outcome.success = right.outcome.success;
             return result;
         }
 
@@ -1341,26 +1969,26 @@ inline ExecutionResult executeBlock(
     ExecutionResult result;
     std::vector<std::string> current = input;
 
-    for (const auto& statement : block.statements) {
+    for (const auto& statement : block.content.statements) {
         if (!statement)
             continue;
 
         ExecutionResult statementResult =
             executeStatement(*statement, current, session);
 
-        if (statementResult.clearOutput) {
-            result.lines.clear();
-            result.clearOutput = true;
+        if (statementResult.outcome.clearOutput) {
+            result.outcome.lines.clear();
+            result.outcome.clearOutput = true;
         }
 
-        result.lines.insert(
-            result.lines.end(),
-            statementResult.lines.begin(),
-            statementResult.lines.end()
+        result.outcome.lines.insert(
+            result.outcome.lines.end(),
+            statementResult.outcome.lines.begin(),
+            statementResult.outcome.lines.end()
         );
 
-        if (!statementResult.success)
-            result.success = false;
+        if (!statementResult.outcome.success)
+            result.outcome.success = false;
 
         current.clear();
     }
@@ -1370,43 +1998,64 @@ inline ExecutionResult executeBlock(
 
 } // namespace Detail
 
-inline SubmitResult Session::submit(const std::string& line, bool echo) {
-    if (done)
-        return SubmitResult::Done;
+inline SubmitOutcome Session::submitDetailed(
+    const std::string& line,
+    bool echo
+) {
+    if (state.done)
+        return {SubmitResult::Done, false};
 
     if (echo)
-        print((continuing ? "... " : "> ") + line);
+        print((state.continuing ? "... " : "> ") + line);
 
-    if (continuing)
-        pending += "\n" + line;
+    if (state.continuing)
+        io.pending += "\n" + line;
     else
-        pending = line;
+        io.pending = line;
 
-    input.clear();
+    io.input.clear();
 
-    Detail::Parser parser(Detail::tokenize(pending), pending);
+    bool unterminatedQuote = false;
+    Detail::Parser parser(
+        Detail::tokenize(io.pending, &unterminatedQuote),
+        io.pending
+    );
     Detail::Block block = parser.parse();
 
-    if (parser.incomplete()) {
-        continuing = true;
-        return SubmitResult::NeedMore;
+    // Both an open quote and an open block need another line before anything
+    // may run.
+    if (unterminatedQuote || parser.incomplete()) {
+        state.continuing = true;
+        return {SubmitResult::NeedMore, false};
     }
 
-    continuing = false;
-    pending.clear();
+    state.continuing = false;
+    io.pending.clear();
+
+    if (!parser.error().empty()) {
+        error(parser.error());
+        return {SubmitResult::Executed, false};
+    }
 
     if (!line.empty()) {
-        history.push_back(line);
-        historyPosition = history.size();
+        history.entries.push_back(line);
+        history.position = history.entries.size();
     }
 
     ExecutionResult result =
         Detail::executeBlock(block, std::vector<std::string> {}, *this);
 
-    for (const std::string& outputLine : result.lines)
+    for (const std::string& outputLine : result.outcome.lines)
         print(outputLine);
 
-    return done ? SubmitResult::Done : SubmitResult::Executed;
+    return {
+        state.done ? SubmitResult::Done : SubmitResult::Executed,
+        result.outcome.clearOutput
+    };
+}
+
+inline SubmitResult Session::submit(const std::string& line, bool echo) {
+    return submitDetailed(line, echo).outcome.result;
 }
 
 } // namespace Pixel::Shell

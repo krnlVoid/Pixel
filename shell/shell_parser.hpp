@@ -11,33 +11,51 @@
 namespace Pixel::Shell::Detail {
 
 struct Expression {
-    std::vector<Token> tokens;
+    struct Content {
+        std::vector<Token> tokens;
+    } content;
 };
 
 using ExpressionPtr = std::unique_ptr<Expression>;
 
-// A command word keeps its source offsets and whether it came from a quoted
-// token. The offsets let the interpreter translate PowerShell cmdlets without
-// destroying redirections such as "2>&1"; the quoted flag is needed by callers
-// that rebuild a command line instead of using the original source.
+// A command word keeps its source offsets and its quote kind. The offsets let
+// the interpreter translate PowerShell cmdlets without destroying redirections
+// such as "2>&1"; the quote kind decides whether "$name" is expanded and lets
+// callers rebuild a command line from the original source.
 struct Word {
-    std::string text;
-    bool quoted = false;
-    std::size_t start = 0;
-    std::size_t end = 0;
+    struct Content {
+        std::string text;
+        bool quoted = false;
+        QuoteKind quote = QuoteKind::None;
+    } content;
+
+    struct Location {
+        std::size_t start = 0;
+        std::size_t end = 0;
+    } location;
 };
 
+inline QuoteKind mergeQuoteKinds(QuoteKind a, QuoteKind b) {
+    if (a == QuoteKind::Double || b == QuoteKind::Double)
+        return QuoteKind::Double;
+    if (a == QuoteKind::Single || b == QuoteKind::Single)
+        return QuoteKind::Single;
+    return QuoteKind::None;
+}
+
 struct Command {
-    std::vector<Word> words;
-    std::string source;
+    struct Content {
+        std::vector<Word> words;
+        std::string source;
+    } content;
 };
 
 inline std::vector<std::string> wordTexts(const Command& command) {
     std::vector<std::string> result;
-    result.reserve(command.words.size());
+    result.reserve(command.content.words.size());
 
-    for (const Word& word : command.words)
-        result.push_back(word.text);
+    for (const Word& word : command.content.words)
+        result.push_back(word.content.text);
 
     return result;
 }
@@ -46,13 +64,20 @@ struct Statement;
 using StatementPtr = std::unique_ptr<Statement>;
 
 struct Block {
-    std::vector<StatementPtr> statements;
+    struct Content {
+        std::vector<StatementPtr> statements;
+    } content;
 };
 
 struct IfStatement {
-    ExpressionPtr condition;
-    Block thenBlock;
-    Block elseBlock;
+    struct Condition {
+        ExpressionPtr expression;
+    } condition;
+
+    struct Branches {
+        Block thenBlock;
+        Block elseBlock;
+    } branches;
 };
 
 enum class ChainOperator {
@@ -67,16 +92,30 @@ struct Statement {
         Assignment,
         If,
         Chain
-    } kind = Kind::Empty;
+    };
 
-    std::vector<Command> pipeline;
-    std::string assignmentName;
-    ExpressionPtr assignmentValue;
-    std::unique_ptr<IfStatement> ifStatement;
+    struct Classification {
+        Kind kind = Kind::Empty;
+        ChainOperator chainOperator = ChainOperator::And;
+    } classification;
 
-    ChainOperator chainOperator = ChainOperator::And;
-    StatementPtr chainLeft;
-    StatementPtr chainRight;
+    struct Pipeline {
+        std::vector<Command> commands;
+    } pipeline;
+
+    struct Assignment {
+        std::string name;
+        ExpressionPtr value;
+    } assignment;
+
+    struct Branch {
+        std::unique_ptr<IfStatement> statement;
+    } branch;
+
+    struct Chain {
+        StatementPtr left;
+        StatementPtr right;
+    } chain;
 };
 
 class Parser {
@@ -93,11 +132,24 @@ public:
         return incomplete_;
     }
 
+    // Set when the input contains a structurally invalid statement (such as an
+    // empty pipeline stage). The caller reports it instead of running a partly
+    // parsed command line.
+    const std::string& error() const {
+        return error_;
+    }
+
 private:
     std::vector<Token> tokens_;
     std::string source_;
     std::size_t position_ = 0;
     bool incomplete_ = false;
+    std::string error_;
+
+    void fail(const std::string& message) {
+        if (error_.empty())
+            error_ = message;
+    }
 
     const Token& peek(std::size_t offset = 0) const {
         const std::size_t index = std::min(
@@ -108,7 +160,7 @@ private:
     }
 
     bool atEnd() const {
-        return peek().kind == TokenKind::End;
+        return peek().identity.kind == TokenKind::End;
     }
 
     void advance() {
@@ -117,21 +169,21 @@ private:
     }
 
     static bool isSeparator(const Token& token) {
-        return token.kind == TokenKind::Newline ||
-               (token.kind == TokenKind::Symbol &&
-                token.text == ";");
+        return token.identity.kind == TokenKind::Newline ||
+               (token.identity.kind == TokenKind::Symbol &&
+                token.content.text == ";");
     }
 
     static bool isSymbol(const Token& token, const char* text) {
-        return token.kind == TokenKind::Symbol && token.text == text;
+        return token.identity.kind == TokenKind::Symbol && token.content.text == text;
     }
 
     static bool isIdentifier(const Token& token, const char* text) {
-        return token.kind == TokenKind::Identifier && token.text == text;
+        return token.identity.kind == TokenKind::Identifier && token.content.text == text;
     }
 
     static bool touches(const Token& a, const Token& b) {
-        return a.end == b.start && a.line == b.line;
+        return a.location.end == b.location.start && a.identity.line == b.identity.line;
     }
 
     void skipSeparators() {
@@ -152,7 +204,7 @@ private:
             StatementPtr statement = parseStatement();
 
             if (statement)
-                block.statements.push_back(std::move(statement));
+                block.content.statements.push_back(std::move(statement));
             else
                 advance(); // never spin on an unrecognised token
 
@@ -182,7 +234,7 @@ private:
         if (isIdentifier(peek(), "if"))
             return parseIf();
 
-        if (peek().kind == TokenKind::Identifier &&
+        if (peek().identity.kind == TokenKind::Identifier &&
             isSymbol(peek(1), "="))
             return parseAssignment();
 
@@ -206,10 +258,10 @@ private:
             }
 
             auto chain = std::make_unique<Statement>();
-            chain->kind = Statement::Kind::Chain;
-            chain->chainOperator = ChainOperator::Or;
-            chain->chainLeft = std::move(left);
-            chain->chainRight = std::move(right);
+            chain->classification.kind = Statement::Kind::Chain;
+            chain->classification.chainOperator = ChainOperator::Or;
+            chain->chain.left = std::move(left);
+            chain->chain.right = std::move(right);
             left = std::move(chain);
         }
 
@@ -232,10 +284,10 @@ private:
             }
 
             auto chain = std::make_unique<Statement>();
-            chain->kind = Statement::Kind::Chain;
-            chain->chainOperator = ChainOperator::And;
-            chain->chainLeft = std::move(left);
-            chain->chainRight = std::move(right);
+            chain->classification.kind = Statement::Kind::Chain;
+            chain->classification.chainOperator = ChainOperator::And;
+            chain->chain.left = std::move(left);
+            chain->chain.right = std::move(right);
             left = std::move(chain);
         }
 
@@ -244,8 +296,8 @@ private:
 
     StatementPtr parseAssignment() {
         auto statement = std::make_unique<Statement>();
-        statement->kind = Statement::Kind::Assignment;
-        statement->assignmentName = peek().text;
+        statement->classification.kind = Statement::Kind::Assignment;
+        statement->assignment.name = peek().content.text;
 
         advance(); // name
         advance(); // '='
@@ -270,11 +322,11 @@ private:
                 break;
             }
 
-            expression->tokens.push_back(peek());
+            expression->content.tokens.push_back(peek());
             advance();
         }
 
-        statement->assignmentValue = std::move(expression);
+        statement->assignment.value = std::move(expression);
         return statement;
     }
 
@@ -302,7 +354,7 @@ private:
             if (isSymbol(peek(), "("))
                 ++depth;
 
-            expression->tokens.push_back(peek());
+            expression->content.tokens.push_back(peek());
             advance();
         }
 
@@ -337,7 +389,7 @@ private:
             if (isIdentifier(peek(), "if")) {
                 StatementPtr nested = parseIf();
                 if (nested)
-                    elseBlock.statements.push_back(std::move(nested));
+                    elseBlock.content.statements.push_back(std::move(nested));
             } else if (isSymbol(peek(), "{")) {
                 advance();
                 elseBlock = parseBraceBlock();
@@ -347,26 +399,24 @@ private:
         }
 
         auto statement = std::make_unique<Statement>();
-        statement->kind = Statement::Kind::If;
-        statement->ifStatement = std::make_unique<IfStatement>();
-        statement->ifStatement->condition = std::move(condition);
-        statement->ifStatement->thenBlock = std::move(thenBlock);
-        statement->ifStatement->elseBlock = std::move(elseBlock);
+        statement->classification.kind = Statement::Kind::If;
+        statement->branch.statement = std::make_unique<IfStatement>();
+        statement->branch.statement->condition.expression = std::move(condition);
+        statement->branch.statement->branches.thenBlock = std::move(thenBlock);
+        statement->branch.statement->branches.elseBlock = std::move(elseBlock);
         return statement;
     }
 
     void pushWord(
         Command& command,
         std::string text,
-        bool quoted,
+        QuoteKind quote,
         std::size_t start,
         std::size_t end
     ) {
-        command.words.push_back(Word {
-            std::move(text),
-            quoted,
-            start,
-            end
+        command.content.words.push_back(Word {
+            {std::move(text), quote != QuoteKind::None, quote},
+            {start, end}
         });
     }
 
@@ -383,10 +433,10 @@ private:
 
         while (!atEnd() && !endsCommand(peek())) {
             Token current = peek();
-            const std::size_t start = current.start;
-            std::size_t end = current.end;
-            bool quoted = current.kind == TokenKind::String;
-            std::string text = current.text;
+            const std::size_t start = current.location.start;
+            std::size_t end = current.location.end;
+            QuoteKind quote = current.content.quote;
+            std::string text = current.content.text;
 
             advance();
 
@@ -395,15 +445,15 @@ private:
             // such as name=value and redirections such as 2>&1 intact, while
             // "a - b" stays three separate words because of the spaces.
             while (!atEnd() && !endsCommand(peek()) &&
-                   peek().start == end) {
+                   peek().location.start == end) {
                 current = peek();
-                text += current.text;
-                end = current.end;
-                quoted = quoted || current.kind == TokenKind::String;
+                text += current.content.text;
+                end = current.location.end;
+                quote = mergeQuoteKinds(quote, current.content.quote);
                 advance();
             }
 
-            pushWord(command, text, quoted, start, end);
+            pushWord(command, text, quote, start, end);
 
             if (commandStart == std::string::npos)
                 commandStart = start;
@@ -413,7 +463,7 @@ private:
 
         if (!source_.empty() && commandStart != std::string::npos &&
             commandEnd >= commandStart)
-            command.source =
+            command.content.source =
                 source_.substr(commandStart, commandEnd - commandStart);
 
         return command;
@@ -421,16 +471,22 @@ private:
 
     StatementPtr parsePipeline() {
         auto statement = std::make_unique<Statement>();
-        statement->kind = Statement::Kind::Command;
-        statement->pipeline.push_back(parseCommand());
+        statement->classification.kind = Statement::Kind::Command;
+        statement->pipeline.commands.push_back(parseCommand());
 
         while (isSymbol(peek(), "|")) {
             advance();
-            statement->pipeline.push_back(parseCommand());
+            statement->pipeline.commands.push_back(parseCommand());
         }
 
-        if (statement->pipeline.front().words.empty())
-            return nullptr;
+        // A pipe needs a command on both sides: "echo hi |" and "| echo hi"
+        // must not execute a half-built pipeline.
+        for (const Command& command : statement->pipeline.commands) {
+            if (command.content.words.empty()) {
+                fail("empty pipeline stage");
+                return nullptr;
+            }
+        }
 
         return statement;
     }

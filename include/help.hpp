@@ -4,8 +4,8 @@
 #include "color.hpp"
 
 #include <iostream>
-#include <iostream>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <cstddef>
 #include <cstring>

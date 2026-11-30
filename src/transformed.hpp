@@ -32,6 +32,37 @@ namespace Pixel {
 //   - bilinear weights and blending use fixed-point arithmetic,
 //   - pixels outside the touched source rectangle are rejected before any
 //     sampling or blending happens.
+
+// Targets expose geometry/state either through named groups (Window, Screen_)
+// or as flat members (TransformedTarget, CPU test buffers).
+namespace Detail {
+
+template <typename Target>
+unsigned int targetWidth(const Target& target) {
+    if constexpr (requires { target.geometry.width; })
+        return static_cast<unsigned int>(target.geometry.width);
+    else
+        return static_cast<unsigned int>(target.width);
+}
+
+template <typename Target>
+unsigned int targetHeight(const Target& target) {
+    if constexpr (requires { target.geometry.height; })
+        return static_cast<unsigned int>(target.geometry.height);
+    else
+        return static_cast<unsigned int>(target.height);
+}
+
+template <typename Target>
+bool targetInitialized(const Target& target) {
+    if constexpr (requires { target.state.initialized; })
+        return target.state.initialized;
+    else
+        return target.initialized;
+}
+
+} // namespace Detail
+
 template <typename Target>
 struct TransformedTarget {
 
@@ -41,13 +72,15 @@ struct TransformedTarget {
     unsigned int width;
     unsigned int height;
     bool initialized;
+    std::uint32_t opacity255_ = 255;
+    bool active_ = false;
 
     TransformedTarget(Target& target, const Transform& transform)
         : target(target),
           transform(transform),
-          width(static_cast<unsigned int>(target.width)),
-          height(static_cast<unsigned int>(target.height)),
-          initialized(target.initialized),
+          width(static_cast<unsigned int>(Detail::targetWidth(target))),
+          height(static_cast<unsigned int>(Detail::targetHeight(target))),
+          initialized(Detail::targetInitialized(target)),
           sourcePixels_(acquireBuffer(
               static_cast<std::size_t>(width) * height
           )),
@@ -56,8 +89,17 @@ struct TransformedTarget {
           maxX_(0),
           maxY_(0) {
 
-        if constexpr (requires { target.bgColor; })
-            this->transform.background = target.bgColor;
+        // Kept for API compatibility; the active path no longer needs a
+        // synthetic background (see getPixel()).
+        if constexpr (requires { target.framebuffer.bgColor; })
+            this->transform.background = target.framebuffer.bgColor;
+
+        // Resolving the decimal opacity once per adapter avoids a string
+        // conversion for every single pixel.
+        opacity255_ = static_cast<std::uint32_t>(
+            clamp(transform.opacity, 0, 1).toDouble() * 255.0 + 0.5
+        );
+        active_ = transform.active();
     }
 
     TransformedTarget(const TransformedTarget&) = delete;
@@ -71,7 +113,7 @@ struct TransformedTarget {
     bool setPixel(
         unsigned int x, unsigned int y, std::uint32_t color
     ) {
-        if (!transform.active())
+        if (!active_)
             return target.setPixel(x, y, color);
 
         if (x >= width || y >= height)
@@ -84,11 +126,7 @@ struct TransformedTarget {
         if (alpha == 0)
             alpha = 255;
 
-        const std::uint32_t opacity = static_cast<std::uint32_t>(
-            std::clamp(transform.opacity, 0.0f, 1.0f) * 255.0f + 0.5f
-        );
-
-        alpha = div255(alpha * opacity);
+        alpha = div255(alpha * opacity255_);
 
         if (alpha == 0)
             return true;
@@ -116,7 +154,7 @@ struct TransformedTarget {
     bool getPixel(
         unsigned int x, unsigned int y, std::uint32_t& color
     ) {
-        if (!transform.active())
+        if (!active_)
             return target.getPixel(x, y, color);
 
         if (x < width && y < height) {
@@ -129,7 +167,10 @@ struct TransformedTarget {
             }
         }
 
-        color = transform.background;
+        // Untouched source pixels are genuinely transparent. Blenders must
+        // see that so flush() composites the finished source image once over
+        // the real target pixel instead of over a synthetic background.
+        color = 0;
         return true;
     }
 
@@ -140,59 +181,104 @@ struct TransformedTarget {
         if (touched_.empty())
             return;
 
-        const float radians =
-            transform.rotation.z * 3.14159265358979323846f / 180.0f;
+        const Transform::TrigValues t = transform.trig();
 
-        const float cosine = std::cos(radians);
-        const float sine = std::sin(radians);
+        const double epsilon = 0.000001;
 
-        const auto inverseScale = [](float value) {
-            constexpr float epsilon = 0.000001f;
-
+        const auto inverseScale = [epsilon](double value) {
             if (std::abs(value) < epsilon)
-                return value < 0.0f ? -epsilon : epsilon;
+                return value < 0 ? -epsilon : epsilon;
 
             return value;
         };
 
-        const float inverseScaleX =
-            1.0f / inverseScale(transform.scale.x);
-        const float inverseScaleY =
-            1.0f / inverseScale(transform.scale.y);
+        const double scaleX = transform.scale.x.toDouble();
+        const double scaleY = transform.scale.y.toDouble();
+
+        // Pure opacity has no resampling at all: the source pixels already
+        // sit at their final coordinates, so skip the bilinear walker.
+        if (t.sine == 0.0 && t.cosine == 1.0 &&
+            scaleX == 1.0 && scaleY == 1.0) {
+
+            for (std::size_t index : touched_) {
+                const std::uint32_t premultiplied = sourcePixels_[index];
+
+                if ((premultiplied >> 24) == 0)
+                    continue;
+
+                const unsigned int x =
+                    static_cast<unsigned int>(index % width);
+                const unsigned int y =
+                    static_cast<unsigned int>(index / width);
+
+                const std::uint32_t color = unpremultiply(premultiplied);
+                std::uint32_t destination = 0;
+
+                if (!target.getPixel(x, y, destination))
+                    continue;
+
+                const std::uint32_t blended =
+                    (destination >> 24) == 0xFFu
+                        ? blendOverOpaque(color, destination)
+                        : sourceOver(color, destination);
+
+                target.setPixel(x, y, blended);
+            }
+
+            clearTouched();
+            return;
+        }
+
+        const double inverseScaleX = 1.0 / inverseScale(scaleX);
+        const double inverseScaleY = 1.0 / inverseScale(scaleY);
 
         // source = base + destination * (ax, ay) / (bx, by).
         // Transform::apply() scales first and rotates second, so this is
-        // the exact inverse: rotate back, then divide by the scale.
-        const float ax = cosine * inverseScaleX;
-        const float bx = sine * inverseScaleX;
-        const float ay = -sine * inverseScaleY;
-        const float by = cosine * inverseScaleY;
+        // the inverse: rotate back, then divide by the scale. The inner
+        // loop is fixed-point; this setup only needs float precision.
+        const double ax = t.cosine * inverseScaleX;
+        const double bx = t.sine * inverseScaleX;
+        const double ay = -t.sine * inverseScaleY;
+        const double by = t.cosine * inverseScaleY;
 
-        const float pivotX = transform.pivotX;
-        const float pivotY = transform.pivotY;
+        const double pivotX = transform.pivotX.toDouble();
+        const double pivotY = transform.pivotY.toDouble();
 
-        const float baseX = pivotX * (1.0f - ax) - pivotY * bx;
-        const float baseY = pivotY * (1.0f - by) - pivotX * ay;
+        const double baseX = pivotX * (1.0 - ax) - pivotY * bx;
+        const double baseY = pivotY * (1.0 - by) - pivotX * ay;
+
+        const float axFloat = static_cast<float>(ax);
+        const float bxFloat = static_cast<float>(bx);
+        const float ayFloat = static_cast<float>(ay);
+        const float byFloat = static_cast<float>(by);
+        const float baseXFloat = static_cast<float>(baseX);
+        const float baseYFloat = static_cast<float>(baseY);
 
         // Destination bounds of the touched source rectangle. Only the
-        // four corners need the full forward transform.
-        std::array<Point, 4> corners {{
-            point(static_cast<float>(minX_), static_cast<float>(minY_)),
-            point(static_cast<float>(maxX_ + 1), static_cast<float>(minY_)),
-            point(static_cast<float>(maxX_ + 1), static_cast<float>(maxY_ + 1)),
-            point(static_cast<float>(minX_), static_cast<float>(maxY_ + 1))
+        // four corners need the forward transform.
+        std::array<std::pair<double, double>, 4> corners {{
+            {static_cast<double>(minX_), static_cast<double>(minY_)},
+            {static_cast<double>(maxX_ + 1), static_cast<double>(minY_)},
+            {static_cast<double>(maxX_ + 1),
+             static_cast<double>(maxY_ + 1)},
+            {static_cast<double>(minX_), static_cast<double>(maxY_ + 1)}
         }};
 
-        float minDestX = 0.0f;
-        float maxDestX = 0.0f;
-        float minDestY = 0.0f;
-        float maxDestY = 0.0f;
+        double minDestX = 0;
+        double maxDestX = 0;
+        double minDestY = 0;
+        double maxDestY = 0;
 
         for (std::size_t i = 0; i < corners.size(); ++i) {
-            float outX = 0.0f;
-            float outY = 0.0f;
+            const double scaledX =
+                (corners[i].first - pivotX) * scaleX;
+            const double scaledY =
+                (corners[i].second - pivotY) * scaleY;
 
-            transform.apply(corners[i].x, corners[i].y, outX, outY);
+            const double outX =
+                pivotX + scaledX * t.cosine - scaledY * t.sine;
+            const double outY =
+                pivotY + scaledX * t.sine + scaledY * t.cosine;
 
             if (i == 0) {
                 minDestX = maxDestX = outX;
@@ -205,8 +291,12 @@ struct TransformedTarget {
             }
         }
 
-        const int firstX = std::max(0, static_cast<int>(std::floor(minDestX)));
-        const int firstY = std::max(0, static_cast<int>(std::floor(minDestY)));
+        const int firstX = std::max(
+            0, static_cast<int>(std::floor(minDestX))
+        );
+        const int firstY = std::max(
+            0, static_cast<int>(std::floor(minDestY))
+        );
         const int lastX = std::min(
             static_cast<int>(width) - 1,
             static_cast<int>(std::ceil(maxDestX))
@@ -262,11 +352,11 @@ struct TransformedTarget {
             float rowHigh = 1.0e30f;
 
             constrainRow(
-                ax, bx, baseX, sourceLowX, sourceHighX,
+                axFloat, bxFloat, baseXFloat, sourceLowX, sourceHighX,
                 centerY, rowLow, rowHigh
             );
             constrainRow(
-                ay, by, baseY, sourceLowY, sourceHighY,
+                ayFloat, byFloat, baseYFloat, sourceLowY, sourceHighY,
                 centerY, rowLow, rowHigh
             );
 
@@ -293,14 +383,16 @@ struct TransformedTarget {
             constexpr double fixedScale = 65536.0;
 
             std::int64_t positionX = std::lround(
-                (baseX + startX * ax + centerY * bx - 0.5) * fixedScale
+                (baseXFloat + startX * axFloat + centerY * bxFloat - 0.5)
+                    * fixedScale
             );
             std::int64_t positionY = std::lround(
-                (baseY + startX * ay + centerY * by - 0.5) * fixedScale
+                (baseYFloat + startX * ayFloat + centerY * byFloat - 0.5)
+                    * fixedScale
             );
 
-            const std::int64_t stepX = std::lround(ax * fixedScale);
-            const std::int64_t stepY = std::lround(ay * fixedScale);
+            const std::int64_t stepX = std::lround(axFloat * fixedScale);
+            const std::int64_t stepY = std::lround(ayFloat * fixedScale);
 
             for (int targetX = rowFirst; targetX <= rowLast; ++targetX) {
 
@@ -325,13 +417,28 @@ struct TransformedTarget {
                     const std::uint32_t c11 = sample(ix + 1, iy + 1);
 
                     if ((c00 | c10 | c01 | c11) != 0) {
-                        const std::uint32_t top =
-                            lerpPacked(c00, c10, weightX);
-                        const std::uint32_t bottom =
-                            lerpPacked(c01, c11, weightX);
+                        std::uint32_t sampled = 0;
 
-                        const std::uint32_t sampled =
-                            lerpPacked(top, bottom, weightY);
+                        if (((c00 & c10 & c01 & c11) >> 24) == 0xFFu) {
+                            // Straight == premultiplied for opaque texels.
+                            const std::uint32_t top =
+                                lerpPacked(c00, c10, weightX);
+                            const std::uint32_t bottom =
+                                lerpPacked(c01, c11, weightX);
+
+                            sampled = lerpPacked(top, bottom, weightY);
+                        } else {
+                            const std::uint32_t top = lerpPacked(
+                                premultiply(c00), premultiply(c10), weightX
+                            );
+                            const std::uint32_t bottom = lerpPacked(
+                                premultiply(c01), premultiply(c11), weightX
+                            );
+
+                            sampled = unpremultiply(
+                                lerpPacked(top, bottom, weightY)
+                            );
+                        }
 
                         if ((sampled >> 24) != 0) {
                             std::uint32_t destination = 0;
@@ -422,6 +529,52 @@ private:
         }();
 
         return table;
+    }
+
+    // Interpolation must happen on premultiplied colours: lerping straight
+    // RGBA makes a transparent texel's black RGB darken the edge of an
+    // opaque neighbour. These two helpers bracket the interpolation.
+    static std::uint32_t premultiply(std::uint32_t color) {
+        const std::uint32_t alpha = color >> 24;
+
+        if (alpha == 0)
+            return 0;
+
+        if (alpha == 0xFFu)
+            return color;
+
+        const auto channel = [&](unsigned int shift) {
+            return div255(((color >> shift) & 0xFFu) * alpha);
+        };
+
+        return (color & 0xFF000000u) |
+               (channel(16) << 16) |
+               (channel(8) << 8) |
+               channel(0);
+    }
+
+    static std::uint32_t unpremultiply(std::uint32_t premultiplied) {
+        const std::uint32_t alpha = premultiplied >> 24;
+
+        if (alpha == 0)
+            return 0;
+
+        if (alpha == 0xFFu)
+            return premultiplied;
+
+        const std::uint32_t reciprocal = reciprocals()[alpha];
+
+        const auto channel = [&](unsigned int shift) {
+            const std::uint32_t value =
+                ((premultiplied >> shift) & 0xFFu) * reciprocal;
+
+            return std::min(255u, (value + 32768u) >> 16);
+        };
+
+        return (alpha << 24) |
+               (channel(16) << 16) |
+               (channel(8) << 8) |
+               channel(0);
     }
 
     // Packed linear interpolation with a weight in 0..256. The two

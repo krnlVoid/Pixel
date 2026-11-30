@@ -6,7 +6,7 @@
 
 namespace {
 
-constexpr char kText[] = "Hällo Pixel -- UTF-8"; // 20 Unicode codepoints
+constexpr char kText[] = "Hello Pixel -- UTF-8"; // 20 Unicode codepoints
 
 std::unique_ptr<Pixel::OBJ::Text> makeText(unsigned int size) {
     auto text = std::make_unique<Pixel::OBJ::Text>(
@@ -15,7 +15,7 @@ std::unique_ptr<Pixel::OBJ::Text> makeText(unsigned int size) {
         kText,
         Pixel::OBJ::FontPreset::Inter
     );
-    text->color = 0xFFFFFFFFu;
+    text->style.color = 0xFFFFFFFFu;
     text->setSize(size);
     return text;
 }

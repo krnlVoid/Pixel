@@ -2,6 +2,8 @@
 
 // include
 #include "obj2.hpp"
+#include "../lifetime.hpp"
+#include "../bind.hpp"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -9,6 +11,8 @@
 #include <fontconfig/fontconfig.h>
 
 #include <string>
+#include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <algorithm>
 #include <cstddef>
@@ -21,6 +25,43 @@
 #include <vector>
 
 namespace Pixel::OBJ {
+
+namespace Internal {
+
+    // FreeType's FT_Library and the glyph slot of each face are shared
+    // process-wide state. A recursive mutex lets Text methods call each
+    // other (clone/setFont/ensureSize/...) without self-deadlocking.
+    inline std::recursive_mutex& fontMutex() {
+        static std::recursive_mutex mutex;
+        return mutex;
+    }
+
+    // FcInit()/FcFini() bracket the process lifetime so LeakSanitizer does
+    // not report Fontconfig's lazily allocated configuration.
+    struct FontconfigRuntime {
+        bool initialized = false;
+
+        FontconfigRuntime() {
+            std::lock_guard<std::recursive_mutex> lock(fontMutex());
+            initialized = FcInit() != FcFalse;
+        }
+
+        ~FontconfigRuntime() {
+            std::lock_guard<std::recursive_mutex> lock(fontMutex());
+            if (initialized)
+                FcFini();
+        }
+
+        FontconfigRuntime(const FontconfigRuntime&) = delete;
+        FontconfigRuntime& operator=(const FontconfigRuntime&) = delete;
+    };
+
+    inline FontconfigRuntime& fontconfigRuntime() {
+        static FontconfigRuntime instance;
+        return instance;
+    }
+
+} // namespace Internal
 
 // ------------------------------------------------------------
 // BUNDLED FONT PRESETS
@@ -99,16 +140,23 @@ inline std::string bundledFontPath(FontPreset preset) {
     return {};
 }
 
-class Text {
+class Text : public Pixel::LifetimeToken,
+             public Pixel::Bindable<Text> {
 private:
     struct FontRuntime {
         FT_Library library = nullptr;
 
         FontRuntime() {
+            std::lock_guard<std::recursive_mutex> lock(
+                Internal::fontMutex()
+            );
             FT_Init_FreeType(&library);
         }
 
         ~FontRuntime() {
+            std::lock_guard<std::recursive_mutex> lock(
+                Internal::fontMutex()
+            );
             if (library)
                 FT_Done_FreeType(library);
         }
@@ -136,43 +184,69 @@ private:
         std::vector<unsigned char> coverage;
     };
 
-    std::unordered_map<std::uint32_t, GlyphMask> glyphCache_;
-    std::unordered_map<std::uint64_t, int> kerningCache_;
-    std::string cacheFontPath_;
-    unsigned int cacheSize_ = 0;
+    struct Cache {
+        std::unordered_map<std::uint32_t, GlyphMask> glyphs;
+        std::unordered_map<std::uint64_t, int> kerning;
+        std::string fontPath;
+        unsigned int size = 0;
+    } cache;
 
-    FT_Face face_ = nullptr;
-    std::string fontPath_;
+    struct FontState {
+        FT_Face face = nullptr;
+        std::string path;
+        FontPreset preset = FontPreset::Inter;
+        bool hasPreset = false;
 
-    FontPreset fontPreset_ = FontPreset::Inter;
-    bool hasFontPreset_ = false;
+        // Pixel size currently applied to face. FT_Set_Pixel_Sizes() is
+        // comparatively expensive, so it is only called when style.size
+        // differs from this value.
+        unsigned int appliedSize = 0;
+    } fontState;
 
-    // Pixel size currently applied to face_. FT_Set_Pixel_Sizes() is
-    // comparatively expensive, so it is only called when size actually
-    // differs from this value.
-    unsigned int appliedSize_ = 0;
-
-    static FontPreset& defaultPreset() {
-        static FontPreset preset = FontPreset::Inter;
+    static std::atomic<FontPreset>& defaultPreset() {
+        static std::atomic<FontPreset> preset{FontPreset::Inter};
         return preset;
     }
 
 public:
-    int x = 0;
-    int y = 0;
+    // Structured API: font lookup lives under Text::Font::... .
+    struct Font {
+        static const char* file(FontPreset);
+        static const char* family(FontPreset);
+        static std::string bundledPath(FontPreset);
+    };
 
-    std::string value;
+    // `smoothResize` scales text geometry gently; it has nothing to do with
+    // glyph antialiasing. Definitions live in structured_api.hpp.
+    struct Rendering {
+        static bool resizesSmoothly(const Text&);
+        static void setResizeSmoothly(Text&, bool);
+    };
 
-    uint32_t color = 0xFFFFFFFF;
-    unsigned int size = 24;
+    struct Geometry {
+        int x = 0;
+        int y = 0;
+    } geometry;
+
+    struct Content {
+        std::string value;
+    } content;
+
+    struct Style {
+        uint32_t color = 0xFFFFFFFF;
+        unsigned int size = 24;
+
+        // Opt-in: draw this text slightly larger when the window grows.
+        bool smoothResize = false;
+    } style;
 
     Text(int x, int y, const std::string& value)
-        : x(x), y(y), value(value) {
-        initialize(defaultPreset());
+        : geometry{x, y}, content{value} {
+        initialize(defaultPreset().load(std::memory_order_relaxed));
     }
 
     Text(int x, int y, const std::string& value, FontPreset preset)
-        : x(x), y(y), value(value) {
+        : geometry{x, y}, content{value} {
         initialize(preset);
     }
 
@@ -189,45 +263,67 @@ public:
     // Independent copy with its own FreeType face. The font path is
     // reopened so both objects own their faces independently.
     std::unique_ptr<Text> clone() const {
-        auto copy = std::make_unique<Text>(x, y, value);
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
 
-        copy->color = color;
-        copy->size = size;
+        auto copy = std::make_unique<Text>(
+            geometry.x, geometry.y, content.value
+        );
 
-        if (hasFontPreset_)
-            copy->setFont(fontPreset_);
-        else if (!fontPath_.empty())
-            copy->setFont(fontPath_);
+        copy->style.color = style.color;
+        copy->style.size = style.size;
+
+        if (fontState.hasPreset)
+            copy->setFont(fontState.preset);
+        else if (!fontState.path.empty())
+            copy->setFont(fontState.path);
 
         return copy;
     }
 
     bool isReady() const {
-        return face_ != nullptr;
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+        return fontState.face != nullptr;
     }
 
     // Affects Text objects created afterwards, including Button labels.
     static void setDefaultFont(FontPreset preset) {
-        defaultPreset() = preset;
+        defaultPreset().store(preset, std::memory_order_relaxed);
     }
 
     static FontPreset defaultFont() {
-        return defaultPreset();
+        return defaultPreset().load(std::memory_order_relaxed);
     }
 
     FontPreset getFontPreset() const {
-        return fontPreset_;
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+        return fontState.preset;
     }
 
     bool usesPreset() const {
-        return hasFontPreset_;
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+        return fontState.hasPreset;
     }
 
     const std::string& getFontPath() const {
-        return fontPath_;
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+        return fontState.path;
     }
 
     bool setFont(const std::string& name) {
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+
         FT_Library library = runtime().library;
 
         if (!library || name.empty())
@@ -262,24 +358,31 @@ public:
             return false;
         }
 
-        if (FT_Set_Pixel_Sizes(newFace, 0, size)) {
+        const unsigned int initialSize =
+            style.size != 0 ? style.size : 12u;
+
+        if (FT_Set_Pixel_Sizes(newFace, 0, initialSize)) {
             FT_Done_Face(newFace);
             return false;
         }
 
-        if (face_)
-            FT_Done_Face(face_);
+        if (fontState.face)
+            FT_Done_Face(fontState.face);
 
-        face_ = newFace;
-        fontPath_ = path;
-        appliedSize_ = size;
-        hasFontPreset_ = false;
+        fontState.face = newFace;
+        fontState.path = path;
+        fontState.appliedSize = initialSize;
+        fontState.hasPreset = false;
 
         return true;
     }
 
     bool setFont(FontPreset preset) {
-        if (face_ && hasFontPreset_ && fontPreset_ == preset)
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+
+        if (fontState.face && fontState.hasPreset && fontState.preset == preset)
             return true;
 
         std::string path = bundledFontPath(preset);
@@ -301,32 +404,50 @@ public:
         if (!setFont(path))
             return false;
 
-        fontPreset_ = usedFallback ? FontPreset::Sans : preset;
-        hasFontPreset_ = true;
+        fontState.preset = usedFallback ? FontPreset::Sans : preset;
+        fontState.hasPreset = true;
         return true;
     }
 
     bool setSize(unsigned int pixelSize) {
-        if (!face_ || pixelSize == 0)
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+
+        if (!fontState.face)
             return false;
 
-        if (appliedSize_ == pixelSize) {
-            size = pixelSize;
+        if (pixelSize == 0)
+            pixelSize = fontState.appliedSize != 0 ? fontState.appliedSize : 12u;
+
+        if (fontState.appliedSize == pixelSize) {
+            style.size = pixelSize;
             return true;
         }
 
-        if (FT_Set_Pixel_Sizes(face_, 0, pixelSize))
+        if (FT_Set_Pixel_Sizes(fontState.face, 0, pixelSize))
             return false;
 
-        size = pixelSize;
-        appliedSize_ = pixelSize;
+        style.size = pixelSize;
+        fontState.appliedSize = pixelSize;
         return true;
     }
 
-    template <typename Target>
-    bool draw(Target& screen) {
-        if (!screen.initialized)
+    template <typename Target, typename Scale = Pixel::Bind::NoScale>
+    bool draw(Target& screen, const Scale& scale = Scale{}) {
+        if (!Internal::validScreen(screen))
             return false;
+
+        if (scale.active() && Pixel::Bind::drawDepth() == 0)
+            Pixel::Bind::sync();
+
+        Pixel::Detail::TextGeometryGuard guard(*this, scale);
+
+        // Covers face metrics, glyph rasterisation and kerning. The mutex is
+        // recursive because the helpers below are also called directly.
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
 
         if (!ensureSize())
             return false;
@@ -336,23 +457,23 @@ public:
         const int lineHeight = std::max(
             1,
             static_cast<int>(
-                face_->size->metrics.height >> 6
+                fontState.face->size->metrics.height >> 6
             )
         );
 
-        int penX = x;
+        int penX = geometry.x;
 
-        int baseline = y + static_cast<int>(
-            face_->size->metrics.ascender >> 6
+        int baseline = geometry.y + static_cast<int>(
+            fontState.face->size->metrics.ascender >> 6
         );
 
         FT_UInt previousGlyph = 0;
 
-        for (size_t i = 0; i < value.size();) {
-            const uint32_t codepoint = decodeUTF8(value, i);
+        for (size_t i = 0; i < content.value.size();) {
+            const uint32_t codepoint = decodeUTF8(content.value, i);
 
             if (codepoint == '\n') {
-                penX = x;
+                penX = geometry.x;
                 baseline += lineHeight;
                 previousGlyph = 0;
                 continue;
@@ -390,8 +511,8 @@ public:
                     const int py = drawY + row;
 
                     if (px < 0 || py < 0 ||
-                        px >= static_cast<int>(screen.width) ||
-                        py >= static_cast<int>(screen.height))
+                        px >= Internal::targetWidth(screen) ||
+                        py >= Internal::targetHeight(screen))
                         continue;
 
                     blendPixel(screen, px, py, coverage);
@@ -406,21 +527,29 @@ public:
     }
 
     bool getVerticalMetrics(int& ascender, int& descender) {
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+
         if (!ensureSize())
             return false;
 
         ascender = static_cast<int>(
-            face_->size->metrics.ascender >> 6
+            fontState.face->size->metrics.ascender >> 6
         );
 
         descender = static_cast<int>(
-            face_->size->metrics.descender >> 6
+            fontState.face->size->metrics.descender >> 6
         );
 
         return true;
     }
 
     int getWidth() {
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+
         if (!ensureSize())
             return 0;
 
@@ -431,8 +560,8 @@ public:
 
         FT_UInt previousGlyph = 0;
 
-        for (size_t i = 0; i < value.size();) {
-            uint32_t codepoint = decodeUTF8(value, i);
+        for (size_t i = 0; i < content.value.size();) {
+            uint32_t codepoint = decodeUTF8(content.value, i);
 
             if (codepoint == '\n') {
                 maxWidth = std::max(maxWidth, penX);
@@ -467,51 +596,66 @@ private:
     // size directly, so we compare against the value actually applied to the
     // FreeType face rather than tracking setter calls.
     bool ensureSize() {
-        if (!face_ || size == 0)
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+
+        if (!fontState.face)
             return false;
 
-        if (appliedSize_ == size)
+        if (fontState.appliedSize == style.size && style.size != 0)
             return true;
 
-        if (FT_Set_Pixel_Sizes(face_, 0, size))
+        // An invalid/zero requested size is not a reason to stop rendering:
+        // keep the size that is already applied to the face, or the smallest
+        // usable fallback when nothing was applied yet.
+        const unsigned int requestedSize =
+            style.size != 0 ? style.size
+            : (fontState.appliedSize != 0 ? fontState.appliedSize : 12u);
+
+        if (FT_Set_Pixel_Sizes(fontState.face, 0, requestedSize))
             return false;
 
-        appliedSize_ = size;
+        fontState.appliedSize = requestedSize;
         return true;
     }
 
     void ensureGlyphCache() {
-        if (cacheFontPath_ != fontPath_ || cacheSize_ != appliedSize_) {
-            glyphCache_.clear();
-            kerningCache_.clear();
-            cacheFontPath_ = fontPath_;
-            cacheSize_ = appliedSize_;
+        if (cache.fontPath != fontState.path || cache.size != fontState.appliedSize) {
+            cache.glyphs.clear();
+            cache.kerning.clear();
+            cache.fontPath = fontState.path;
+            cache.size = fontState.appliedSize;
         }
     }
 
     const GlyphMask& glyphFor(std::uint32_t codepoint) {
-        auto existing = glyphCache_.find(codepoint);
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
 
-        if (existing != glyphCache_.end())
+        auto existing = cache.glyphs.find(codepoint);
+
+        if (existing != cache.glyphs.end())
             return existing->second;
 
         GlyphMask mask;
 
-        FT_UInt index = FT_Get_Char_Index(face_, codepoint);
+        FT_UInt index = FT_Get_Char_Index(fontState.face, codepoint);
 
         if (index == 0)
-            index = FT_Get_Char_Index(face_, 0xFFFD);
+            index = FT_Get_Char_Index(fontState.face, 0xFFFD);
 
         if (index == 0)
-            index = FT_Get_Char_Index(face_, '?');
+            index = FT_Get_Char_Index(fontState.face, '?');
 
         mask.index = index;
 
         if (index != 0 &&
-            !FT_Load_Glyph(face_, index, FT_LOAD_DEFAULT) &&
-            !FT_Render_Glyph(face_->glyph, FT_RENDER_MODE_NORMAL)) {
+            !FT_Load_Glyph(fontState.face, index, FT_LOAD_DEFAULT) &&
+            !FT_Render_Glyph(fontState.face->glyph, FT_RENDER_MODE_NORMAL)) {
 
-            const FT_GlyphSlot slot = face_->glyph;
+            const FT_GlyphSlot slot = fontState.face->glyph;
             const FT_Bitmap& bitmap = slot->bitmap;
 
             const unsigned int pitch = static_cast<unsigned int>(
@@ -570,26 +714,30 @@ private:
             mask.valid = true;
         }
 
-        return glyphCache_.emplace(codepoint, std::move(mask)).first->second;
+        return cache.glyphs.emplace(codepoint, std::move(mask)).first->second;
     }
 
     int kerningFor(FT_UInt previous, FT_UInt current) {
-        if (previous == 0 || current == 0 || !FT_HAS_KERNING(face_))
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+
+        if (previous == 0 || current == 0 || !FT_HAS_KERNING(fontState.face))
             return 0;
 
         const std::uint64_t key =
             (static_cast<std::uint64_t>(previous) << 32) | current;
 
-        auto existing = kerningCache_.find(key);
+        auto existing = cache.kerning.find(key);
 
-        if (existing != kerningCache_.end())
+        if (existing != cache.kerning.end())
             return existing->second;
 
         int value = 0;
         FT_Vector kerning;
 
         if (!FT_Get_Kerning(
-                face_,
+                fontState.face,
                 previous,
                 current,
                 FT_KERNING_DEFAULT,
@@ -597,11 +745,15 @@ private:
             value = static_cast<int>(kerning.x >> 6);
         }
 
-        kerningCache_[key] = value;
+        cache.kerning[key] = value;
         return value;
     }
 
     void initialize(FontPreset preset) {
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+
         if (!runtime().library)
             return;
 
@@ -614,24 +766,32 @@ private:
     }
 
     void cleanup() {
-        if (face_) {
-            FT_Done_Face(face_);
-            face_ = nullptr;
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+
+        if (fontState.face) {
+            FT_Done_Face(fontState.face);
+            fontState.face = nullptr;
         }
 
-        appliedSize_ = 0;
+        fontState.appliedSize = 0;
 
-        glyphCache_.clear();
-        kerningCache_.clear();
-        cacheFontPath_.clear();
-        cacheSize_ = 0;
+        cache.glyphs.clear();
+        cache.kerning.clear();
+        cache.fontPath.clear();
+        cache.size = 0;
     }
 
     static bool findFont(
         const std::string& family,
         std::string& outputPath
     ) {
-        if (!FcInit())
+        std::lock_guard<std::recursive_mutex> lock(
+            Internal::fontMutex()
+        );
+
+        if (!Internal::fontconfigRuntime().initialized)
             return false;
 
         FcPattern* pattern = FcPatternCreate();
@@ -759,50 +919,21 @@ private:
         if (!screen.getPixel(x, y, background))
             return;
 
-        const unsigned int srcA =
-            ((color >> 24) & 0xFF) * coverage / 255;
-
-        if (srcA == 0)
-            return;
-
-        const unsigned int dstA =
-            (background >> 24) & 0xFF;
-
-        const unsigned int srcR = (color >> 16) & 0xFF;
-        const unsigned int srcG = (color >> 8) & 0xFF;
-        const unsigned int srcB = color & 0xFF;
-
-        const unsigned int dstR = (background >> 16) & 0xFF;
-        const unsigned int dstG = (background >> 8) & 0xFF;
-        const unsigned int dstB = background & 0xFF;
-
-        const unsigned int outA =
-            srcA + dstA * (255 - srcA) / 255;
-
-        if (outA == 0)
-            return;
-
-        auto blend = [&](unsigned int src,
-                         unsigned int dst) -> uint32_t {
-
-            const unsigned int premultiplied =
-                src * srcA +
-                dst * dstA * (255 - srcA) / 255;
-
-            return std::min(
-                255u,
-                premultiplied / outA
-            );
-        };
-
-        const uint32_t result =
-            (outA << 24) |
-            (blend(srcR, dstR) << 16) |
-            (blend(srcG, dstG) << 8) |
-            blend(srcB, dstB);
-
-        screen.setPixel(x, y, result);
+        // sourceOverCoverage() promotes a zero source alpha byte to 255
+        // (legacy RGB_* convention) before applying glyph coverage, and
+        // honours the destination alpha as well.
+        screen.setPixel(
+            x,
+            y,
+            Internal::sourceOverCoverage(background, style.color, coverage)
+        );
     }
 };
+
+// Delayed measurement helper: Bind::readBounds() needs the real advance
+// width, but Text is necessarily incomplete where that template is declared.
+inline int textMeasuredWidth(const void* object) {
+    return const_cast<Text*>(static_cast<const Text*>(object))->getWidth();
+}
 
 } // namespace Pixel::OBJ

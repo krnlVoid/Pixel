@@ -13,6 +13,7 @@
 #include "../src/obj/text.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -45,30 +46,40 @@ inline constexpr std::uint32_t shellTextColor =  0xFFD7DFE8u;
 inline constexpr std::uint32_t shellPromptColor = shellSymbolColor;
 
 struct ShellPalette {
-    std::uint32_t headerBackground = shellHeaderBackground;
-    std::uint32_t headerText = shellHeaderText;
-    std::uint32_t promptBackground = shellPromptBackground;
-    std::uint32_t divider = shellDividerColor;
-    std::uint32_t gutter = shellGutterColor;
-    std::uint32_t cwd = shellCwdColor;
-    std::uint32_t symbol = shellSymbolColor;
-    std::uint32_t input = shellInputColor;
-    std::uint32_t echo = shellEchoColor;
-    std::uint32_t error = shellErrorColor;
-    std::uint32_t boolean = shellBoolColor;
-    std::uint32_t hint = shellHintColor;
-    std::uint32_t cursorOn = shellCursorColor;
-    std::uint32_t cursorOff = shellCursorDimColor;
+    struct Chrome {
+        std::uint32_t headerBackground = shellHeaderBackground;
+        std::uint32_t headerText = shellHeaderText;
+        std::uint32_t promptBackground = shellPromptBackground;
+        std::uint32_t divider = shellDividerColor;
+        std::uint32_t gutter = shellGutterColor;
+    } chrome;
 
-    std::uint32_t settingsBackground = 0xFF101922u;
-    std::uint32_t settingsBorder = 0xFF3C4E60u;
-    std::uint32_t button = 0xFF5D6873u;
-    std::uint32_t buttonHover = 0xFF8B98A5u;
-    std::uint32_t buttonText = 0xFFF2F6FAu;
-    std::uint32_t accent = shellCursorColor;
-    std::uint32_t sunCore = 0xFFFFC857u;
-    std::uint32_t sunRay = 0xFFFFB43Au;
-    std::uint32_t sunLabel = 0xFFFFD98Au;
+    struct Semantic {
+        std::uint32_t cwd = shellCwdColor;
+        std::uint32_t symbol = shellSymbolColor;
+        std::uint32_t input = shellInputColor;
+        std::uint32_t echo = shellEchoColor;
+        std::uint32_t error = shellErrorColor;
+        std::uint32_t boolean = shellBoolColor;
+        std::uint32_t hint = shellHintColor;
+        std::uint32_t cursorOn = shellCursorColor;
+        std::uint32_t cursorOff = shellCursorDimColor;
+    } semantic;
+
+    struct Settings {
+        std::uint32_t background = 0xFF101922u;
+        std::uint32_t border = 0xFF3C4E60u;
+        std::uint32_t button = 0xFF5D6873u;
+        std::uint32_t buttonHover = 0xFF8B98A5u;
+        std::uint32_t buttonText = 0xFFF2F6FAu;
+        std::uint32_t accent = shellCursorColor;
+    } settings;
+
+    struct Theme {
+        std::uint32_t sunCore = 0xFFFFC857u;
+        std::uint32_t sunRay = 0xFFFFB43Au;
+        std::uint32_t sunLabel = 0xFFFFD98Au;
+    } theme;
 };
 
 inline ShellPalette darkShellPalette() {
@@ -77,48 +88,48 @@ inline ShellPalette darkShellPalette() {
 
 inline ShellPalette sunnyShellPalette() {
     ShellPalette palette;
-    palette.headerBackground = 0xFF3A2A1Eu;
-    palette.headerText = 0xFFFFE0A8u;
-    palette.promptBackground = 0xFF2A2018u;
-    palette.divider = 0xFF6B4E2Eu;
-    palette.gutter = 0xFFFFC857u;
-    palette.cwd = 0xFFFFD98Au;
-    palette.symbol = 0xFFFF9A66u;
-    palette.input = 0xFFFFF4DCu;
-    palette.echo = 0xFFBFA98Cu;
-    palette.cursorOn = 0xFFFFC857u;
-    palette.cursorOff = palette.promptBackground;
-    palette.settingsBackground = 0xFF241A12u;
-    palette.settingsBorder = 0xFF8B6538u;
-    palette.button = 0xFF6B5A45u;
-    palette.buttonHover = 0xFFA88B62u;
-    palette.accent = 0xFFFFB43Au;
-    palette.sunCore = 0xFFFFE08Au;
-    palette.sunRay = 0xFFFF9A3Cu;
+    palette.chrome.headerBackground = 0xFF3A2A1Eu;
+    palette.chrome.headerText = 0xFFFFE0A8u;
+    palette.chrome.promptBackground = 0xFF2A2018u;
+    palette.chrome.divider = 0xFF6B4E2Eu;
+    palette.chrome.gutter = 0xFFFFC857u;
+    palette.semantic.cwd = 0xFFFFD98Au;
+    palette.semantic.symbol = 0xFFFF9A66u;
+    palette.semantic.input = 0xFFFFF4DCu;
+    palette.semantic.echo = 0xFFBFA98Cu;
+    palette.semantic.cursorOn = 0xFFFFC857u;
+    palette.semantic.cursorOff = palette.chrome.promptBackground;
+    palette.settings.background = 0xFF241A12u;
+    palette.settings.border = 0xFF8B6538u;
+    palette.settings.button = 0xFF6B5A45u;
+    palette.settings.buttonHover = 0xFFA88B62u;
+    palette.settings.accent = 0xFFFFB43Au;
+    palette.theme.sunCore = 0xFFFFE08Au;
+    palette.theme.sunRay = 0xFFFF9A3Cu;
     return palette;
 }
 
 inline ShellPalette oceanShellPalette() {
     ShellPalette palette;
-    palette.headerBackground = 0xFF102A3Au;
-    palette.headerText = 0xFFA8E6FFu;
-    palette.promptBackground = 0xFF0E202Bu;
-    palette.divider = 0xFF285268u;
-    palette.gutter = 0xFF3FB6C9u;
-    palette.cwd = 0xFF8FE3E6u;
-    palette.symbol = 0xFF7FD8FFu;
-    palette.input = 0xFFE2F7FFu;
-    palette.echo = 0xFF7EA3B5u;
-    palette.cursorOn = 0xFF5CD6E6u;
-    palette.cursorOff = palette.promptBackground;
-    palette.settingsBackground = 0xFF0B1D27u;
-    palette.settingsBorder = 0xFF367A91u;
-    palette.button = 0xFF4A6878u;
-    palette.buttonHover = 0xFF7EAABDu;
-    palette.accent = 0xFF5CD6E6u;
-    palette.sunCore = 0xFFBFF3E6u;
-    palette.sunRay = 0xFF7FD8FFu;
-    palette.sunLabel = 0xFFD6FFF4u;
+    palette.chrome.headerBackground = 0xFF102A3Au;
+    palette.chrome.headerText = 0xFFA8E6FFu;
+    palette.chrome.promptBackground = 0xFF0E202Bu;
+    palette.chrome.divider = 0xFF285268u;
+    palette.chrome.gutter = 0xFF3FB6C9u;
+    palette.semantic.cwd = 0xFF8FE3E6u;
+    palette.semantic.symbol = 0xFF7FD8FFu;
+    palette.semantic.input = 0xFFE2F7FFu;
+    palette.semantic.echo = 0xFF7EA3B5u;
+    palette.semantic.cursorOn = 0xFF5CD6E6u;
+    palette.semantic.cursorOff = palette.chrome.promptBackground;
+    palette.settings.background = 0xFF0B1D27u;
+    palette.settings.border = 0xFF367A91u;
+    palette.settings.button = 0xFF4A6878u;
+    palette.settings.buttonHover = 0xFF7EAABDu;
+    palette.settings.accent = 0xFF5CD6E6u;
+    palette.theme.sunCore = 0xFFBFF3E6u;
+    palette.theme.sunRay = 0xFF7FD8FFu;
+    palette.theme.sunLabel = 0xFFD6FFF4u;
     return palette;
 }
 
@@ -151,11 +162,11 @@ inline void shellFillRect(
     int height,
     std::uint32_t color
 ) {
-    if (!target.initialized || width <= 0 || height <= 0)
+    if (!Pixel::Detail::targetInitialized(target) || width <= 0 || height <= 0)
         return;
 
-    const int targetWidth = static_cast<int>(target.width);
-    const int targetHeight = static_cast<int>(target.height);
+    const int targetWidth = static_cast<int>(Pixel::Detail::targetWidth(target));
+    const int targetHeight = static_cast<int>(Pixel::Detail::targetHeight(target));
 
     const int x0 = std::max(0, x);
     const int y0 = std::max(0, y);
@@ -202,7 +213,7 @@ inline void shellFillCircle(
 }
 
 inline int shellTextWidth(OBJ::Text& text, const std::string& value) {
-    text.value = value;
+    text.content.value = value;
     return std::max(0, text.getWidth());
 }
 
@@ -214,7 +225,7 @@ inline std::string shellEllipsizeLeft(
     if (maxWidth <= 0 || value.empty())
         return {};
 
-    measure.value = "M";
+    measure.content.value = "M";
     const int charWidth = std::max(1, measure.getWidth());
     const std::size_t maxChars =
         static_cast<std::size_t>(maxWidth / charWidth);
@@ -228,18 +239,23 @@ inline std::string shellEllipsizeLeft(
     return "..." + value.substr(value.size() - (maxChars - 3));
 }
 
-inline std::uint32_t shellLineColor(const std::string& line) {
+// Palette-aware classification of an output line. ShellView::lineColor()
+// delegates here so the active theme also colours ordinary command output.
+inline std::uint32_t shellLineColor(
+    const std::string& line,
+    const ShellPalette& palette = darkShellPalette()
+) {
     if (line.rfind("error:", 0) == 0 ||
         Pixel::IO::containsIgnoreCase(line, "permission denied"))
-        return shellErrorColor;
+        return palette.semantic.error;
 
     if (line.rfind("> ", 0) == 0 || line.rfind("... ", 0) == 0)
-        return shellEchoColor;
+        return palette.semantic.echo;
 
     if (line == "True" || line == "False")
-        return shellBoolColor;
+        return palette.semantic.boolean;
 
-    return shellTextColor;
+    return palette.semantic.input;
 }
 
 inline UI::Animation makeCursorBlinkAnimation(
@@ -249,21 +265,23 @@ inline UI::Animation makeCursorBlinkAnimation(
 ) {
     UI::Animation animation;
     animation.color = {true, onColor, offColor};
-    animation.duration = duration;
-    animation.loop = true;
+    animation.timing.duration = duration;
+    animation.timing.loop = true;
     return animation;
 }
 
 struct ShellRect {
-    int x = 0;
-    int y = 0;
-    int width = 0;
-    int height = 0;
+    struct Geometry {
+        int x = 0;
+        int y = 0;
+        int width = 0;
+        int height = 0;
+    } geometry;
 };
 
 inline bool shellHit(const ShellRect& rect, int x, int y) {
-    return x >= rect.x && y >= rect.y &&
-           x < rect.x + rect.width && y < rect.y + rect.height;
+    return x >= rect.geometry.x && y >= rect.geometry.y &&
+           x < rect.geometry.x + rect.geometry.width && y < rect.geometry.y + rect.geometry.height;
 }
 
 enum class ShellButtonId {
@@ -282,20 +300,173 @@ enum class ShellButtonId {
 };
 
 struct ShellUiButton {
-    ShellButtonId id = ShellButtonId::Settings;
-    std::unique_ptr<UI::Button> button;
+    struct Identity {
+        ShellButtonId id = ShellButtonId::Settings;
+    } identity;
+
+    struct Widget {
+        std::unique_ptr<UI::Button> button;
+    } widget;
 };
 
 // Text-only shell presentation. The buttons are real Pixel::UI::Button
 // objects: hover, clicks, rounded corners and centered text all come from the
 // UI layer. The shell only supplies layout, palette and actions.
-class ShellView final : public UI::Drawable {
+class ShellView final : public UI::Drawable,
+                        public Pixel::LifetimeToken,
+                        public Pixel::Bindable<ShellView> {
+    using BlinkClock = std::chrono::steady_clock;
+
 public:
+    // Structured API: grouped entry points for the view object. The public
+    // methods themselves stay exactly where they were.
+    struct Presentation {
+        static void tick(ShellView& view) { view.tick(); }
+
+        static void draw(ShellView& view, UI::Window& window) {
+            view.draw(window);
+        }
+
+        template <typename Target>
+        static void drawTo(ShellView& view, Target& target) {
+            view.drawTo(target);
+        }
+
+        static std::uint32_t lineColor(
+            const ShellView& view,
+            const std::string& value
+        ) {
+            return view.lineColor(value);
+        }
+    };
+
+    struct Interaction {
+        static void insert(ShellView& view, const std::string& text) {
+            view.insertText(text);
+        }
+
+        static void input(ShellView& view, const IO::InputEvent& event) {
+            view.onInput(event);
+        }
+
+        static std::string path(const ShellView& view) {
+            return view.currentPath();
+        }
+
+        static bool settingsVisible(const ShellView& view) {
+            return view.settingsVisible();
+        }
+    };
+
     explicit ShellView(Shell::Session& session, int margin = 12)
         : session_(&session),
           margin_(margin) {
-        rebuildCursorAnimation();
+        resetCursorBlink();
         ensureButtons();
+
+        controlId_ = Pixel::Control::registry().add("shellview");
+
+        Pixel::Control::registry().expose(
+            controlId_, "input",
+            [this] { return session_->io.input; },
+            [this](const std::string& value) {
+                session_->io.input = value;
+                return true;
+            }
+        );
+        Pixel::Control::registry().expose(
+            controlId_, "settingsOpen",
+            [this] { return std::to_string(settingsOpen_); },
+            [this](const std::string& value) {
+                settingsOpen_ = value == "1" || value == "true";
+                return true;
+            }
+        );
+        Pixel::Control::registry().expose(
+            controlId_, "fontSize",
+            [this] { return std::to_string(fontSize_); },
+            [this](const std::string& value) {
+                try {
+                    setFontSize(
+                        static_cast<unsigned int>(std::stoul(value))
+                    );
+                    return true;
+                } catch (const std::exception&) {
+                    return false;
+                }
+            }
+        );
+        Pixel::Control::registry().expose(
+            controlId_, "blinkDuration",
+            [this] { return std::to_string(blinkDuration_); },
+            [this](const std::string& value) {
+                try {
+                    setBlinkDuration(
+                        static_cast<unsigned int>(std::stoul(value))
+                    );
+                    return true;
+                } catch (const std::exception&) {
+                    return false;
+                }
+            }
+        );
+        Pixel::Control::registry().expose(
+            controlId_, "scrollOffset",
+            [this] { return std::to_string(scrollOffset_); },
+            [this](const std::string& value) {
+                try {
+                    scrollOffset_ =
+                        static_cast<std::size_t>(std::stoul(value));
+                    clampScroll();
+                    return true;
+                } catch (const std::exception&) {
+                    return false;
+                }
+            }
+        );
+        Pixel::Control::registry().expose(
+            controlId_, "palette",
+            [this] {
+                return std::to_string(palette_.chrome.headerBackground) + ":" +
+                    std::to_string(palette_.chrome.promptBackground);
+            }
+        );
+
+        Pixel::Control::registry().action(
+            controlId_, "submit",
+            [this](const std::vector<std::string>&) {
+                submitLine();
+                return std::string("submitted");
+            }
+        );
+        Pixel::Control::registry().action(
+            controlId_, "settings",
+            [this](const std::vector<std::string>&) {
+                toggleSettings();
+                return std::to_string(settingsOpen_);
+            }
+        );
+        Pixel::Control::registry().action(
+            controlId_, "top",
+            [this](const std::vector<std::string>&) {
+                scrollToTop();
+                return std::to_string(scrollOffset_);
+            }
+        );
+        Pixel::Control::registry().action(
+            controlId_, "bottom",
+            [this](const std::vector<std::string>&) {
+                scrollToBottom();
+                return std::string("0");
+            }
+        );
+
+        Pixel::Control::registry().log(controlId_ + " created");
+    }
+
+    ~ShellView() override {
+        Pixel::Control::registry().log(controlId_ + " destroyed");
+        Pixel::Control::registry().remove(controlId_);
     }
 
     void draw(UI::Window& window) override {
@@ -311,8 +482,8 @@ public:
         }
 
         for (ShellUiButton& entry : buttons_) {
-            entry.button->state.visible = buttonVisible(entry.id);
-            entry.button->update(window);
+            entry.widget.button->state.visible = buttonVisible(entry.identity.id);
+            entry.widget.button->update(window);
         }
 
         tick();
@@ -333,10 +504,23 @@ public:
         }
 
         if (event.type == SDL_MOUSEWHEEL) {
-            if (event.wheel.y > 0)
-                scrollBack(std::max(1, event.wheel.y) * 3);
-            else if (event.wheel.y < 0)
-                scrollForward(std::max(1, -event.wheel.y) * 3);
+            // Natural scrolling flips the sign of the wheel delta. Normalise
+            // it first so a positive value always means "scroll up".
+            int direction = event.wheel.y;
+
+            if ((event.wheel.direction & SDL_MOUSEWHEEL_FLIPPED) != 0)
+                direction = -direction;
+
+            const auto amount = static_cast<std::size_t>(
+                direction < 0
+                    ? -static_cast<std::int64_t>(direction)
+                    : static_cast<std::int64_t>(direction)
+            );
+
+            if (direction > 0)
+                scrollBack(amount * 3);
+            else if (direction < 0)
+                scrollForward(amount * 3);
             return;
         }
 
@@ -359,41 +543,41 @@ public:
     void onInput(const Pixel::IO::InputEvent& event) {
         using Pixel::IO::KeyCode;
 
-        if (event.eof)
+        if (event.content.eof)
             return;
 
-        if (event.key == KeyCode::CtrlS) {
+        if (event.identity.code == KeyCode::CtrlS) {
             toggleSettings();
             return;
         }
 
-        if (event.key == KeyCode::CtrlC) {
-            session_->done = true;
+        if (event.identity.code == KeyCode::CtrlC) {
+            session_->state.done = true;
             return;
         }
 
-        if (event.key == KeyCode::CtrlD) {
-            if (session_->input.empty())
-                session_->done = true;
+        if (event.identity.code == KeyCode::CtrlD) {
+            if (session_->io.input.empty())
+                session_->state.done = true;
             return;
         }
 
         if (settingsOpen_) {
-            if (event.key == KeyCode::Text) {
-                for (const char digit : event.text)
+            if (event.identity.code == KeyCode::Text) {
+                for (const char digit : event.content.text)
                     handleSettingsDigit(digit);
             } else if (
-                event.key == KeyCode::Escape ||
-                event.key == KeyCode::Enter
+                event.identity.code == KeyCode::Escape ||
+                event.identity.code == KeyCode::Enter
             ) {
                 settingsOpen_ = false;
             }
             return;
         }
 
-        switch (event.key) {
+        switch (event.identity.code) {
             case KeyCode::Text:
-                insertText(event.text);
+                insertText(event.content.text);
                 break;
             case KeyCode::Up:
                 historyBack();
@@ -420,7 +604,7 @@ public:
                 scrollToBottom();
                 break;
             case KeyCode::Escape:
-                session_->input.clear();
+                session_->io.input.clear();
                 break;
             default:
                 break;
@@ -521,9 +705,9 @@ public:
     }
 
     std::string currentPath() const {
-        return session_->workingDirectory.empty()
+        return session_->directory.working.empty()
             ? "/"
-            : session_->workingDirectory;
+            : session_->directory.working;
     }
 
     void startInput() {
@@ -540,11 +724,11 @@ public:
     }
 
     void insertText(const std::string& text) {
-        Pixel::IO::insertText(session_->input, text);
+        Pixel::IO::insertText(session_->io.input, text);
     }
 
     void backspace() {
-        Pixel::IO::backspace(session_->input);
+        Pixel::IO::backspace(session_->io.input);
     }
 
     void historyBack() {
@@ -557,7 +741,7 @@ public:
 
     void submitLine() {
         const bool wasAtBottom = atBottom();
-        session_->submit(session_->input);
+        session_->submit(session_->io.input);
 
         if (wasAtBottom)
             scrollToBottom();
@@ -572,7 +756,7 @@ public:
     bool atBottom() const {
         return Pixel::IO::clampScrollOffset(
             scrollOffset_,
-            session_->output.size(),
+            session_->io.output.size(),
             std::max<std::size_t>(1, visibleRows_)
         ) == 0;
     }
@@ -602,7 +786,7 @@ public:
     void scrollToTop() {
         Pixel::IO::scrollToTop(
             scrollOffset_,
-            session_->output.size(),
+            session_->io.output.size(),
             std::max<std::size_t>(1, visibleRows_)
         );
     }
@@ -627,6 +811,10 @@ public:
         return palette_;
     }
 
+    std::uint32_t lineColor(const std::string& value) const {
+        return shellLineColor(value, palette_);
+    }
+
     void setFontSize(unsigned int size) {
         fontSize_ = std::max(10u, std::min(32u, size));
 
@@ -641,30 +829,45 @@ public:
         }
 
         for (ShellUiButton& entry : buttons_)
-            entry.button->text.size = fontSize_;
+            entry.widget.button->text.size = fontSize_;
     }
 
     void setBlinkDuration(unsigned int milliseconds) {
         blinkDuration_ = std::max(80u, milliseconds);
-        rebuildCursorAnimation();
+        resetCursorBlink();
     }
 
+    // Even clock-driven blink: on for the first half of the period, off for
+    // the second half. Ticks can be late or skipped without changing the
+    // rhythm, so the cursor no longer fades or stutters between frames.
     void tick() {
-        if (cursorAnimation_)
-            cursorAnimation_->update();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            BlinkClock::now() - blinkStart_
+        ).count();
+
+        const auto period = static_cast<unsigned long long>(blinkDuration_);
+        const auto phase =
+            static_cast<unsigned long long>(elapsed < 0 ? 0 : elapsed) % period;
+
+        cursorShape_.style.color =
+            phase < period / 2 ? palette_.semantic.cursorOn : palette_.semantic.cursorOff;
     }
 
     std::uint32_t cursorColor() const {
-        return cursorShape_.color;
+        return cursorShape_.style.color;
     }
 
     template <typename Target>
     void drawTo(Target& target) {
-        if (!target.initialized || target.width == 0 || target.height == 0)
+        if (!Pixel::Detail::targetInitialized(target) ||
+            Pixel::Detail::targetWidth(target) == 0 ||
+            Pixel::Detail::targetHeight(target) == 0)
             return;
 
-        targetWidth_ = static_cast<int>(target.width);
-        targetHeight_ = static_cast<int>(target.height);
+        tick(); // keep the cursor colour correct even in a minimal custom loop
+
+        targetWidth_ = static_cast<int>(Pixel::Detail::targetWidth(target));
+        targetHeight_ = static_cast<int>(Pixel::Detail::targetHeight(target));
 
         OBJ::Text& metric = chrome(0);
         int ascender = 0;
@@ -688,39 +891,39 @@ public:
         const int promptTop = height - promptHeight;
 
         shellFillRect(
-            target, 0, 0, width, headerHeight, palette_.headerBackground
+            target, 0, 0, width, headerHeight, palette_.chrome.headerBackground
         );
         shellFillRect(
-            target, 0, promptTop, width, promptHeight, palette_.promptBackground
+            target, 0, promptTop, width, promptHeight, palette_.chrome.promptBackground
         );
         shellFillRect(
-            target, 0, headerHeight - 1, width, 1, palette_.divider
+            target, 0, headerHeight - 1, width, 1, palette_.chrome.divider
         );
         shellFillRect(
-            target, 0, promptTop, width, 1, palette_.divider
+            target, 0, promptTop, width, 1, palette_.chrome.divider
         );
         shellFillRect(
             target, 0, headerHeight, 3, promptTop - headerHeight,
-            palette_.gutter
+            palette_.chrome.gutter
         );
 
         const std::string path = currentPath();
 
         OBJ::Text& title = chrome(2);
-        title.x = margin_;
-        title.y = 4;
-        title.value = "PIXEL SHELL";
-        title.color = palette_.headerText;
+        title.geometry.x = margin_;
+        title.geometry.y = 4;
+        title.content.value = "PIXEL SHELL";
+        title.style.color = palette_.chrome.headerText;
         title.draw(target);
 
-        const int titleWidth = shellTextWidth(chrome(1), title.value);
+        const int titleWidth = shellTextWidth(chrome(1), title.content.value);
 
         if (scrollOffset_ > 0) {
             OBJ::Text& scrollLabel = chrome(4);
-            scrollLabel.value = "up " + std::to_string(scrollOffset_);
-            scrollLabel.x = margin_ + titleWidth + 16;
-            scrollLabel.y = 4;
-            scrollLabel.color = palette_.symbol;
+            scrollLabel.content.value = "up " + std::to_string(scrollOffset_);
+            scrollLabel.geometry.x = margin_ + titleWidth + 16;
+            scrollLabel.geometry.y = 4;
+            scrollLabel.style.color = palette_.semantic.symbol;
             scrollLabel.draw(target);
         }
 
@@ -735,62 +938,62 @@ public:
             static_cast<std::size_t>(std::max(0, outputPixels / lineHeight));
         const std::vector<std::string> output =
             Pixel::IO::visibleLines(
-                session_->output,
+                session_->io.output,
                 capacity,
                 scrollOffset_
             );
 
         for (std::size_t i = 0; i < output.size(); ++i) {
             OBJ::Text& text = line(i);
-            text.x = margin_ + 8;
-            text.y = outputTop + static_cast<int>(i) * lineHeight;
-            text.value = output[i];
-            text.color = lineColor(output[i]);
+            text.geometry.x = margin_ + 8;
+            text.geometry.y = outputTop + static_cast<int>(i) * lineHeight;
+            text.content.value = output[i];
+            text.style.color = lineColor(output[i]);
             text.draw(target);
         }
 
         const int promptTextY = promptTop + 6;
 
         OBJ::Text& promptPath = chrome(5);
-        promptPath.value = shellEllipsizeLeft(
+        promptPath.content.value = shellEllipsizeLeft(
             chrome(1),
             path,
             std::max(0, width - 2 * margin_ - 150)
         );
-        promptPath.x = margin_;
-        promptPath.y = promptTextY;
-        promptPath.color = palette_.cwd;
+        promptPath.geometry.x = margin_;
+        promptPath.geometry.y = promptTextY;
+        promptPath.style.color = palette_.semantic.cwd;
         promptPath.draw(target);
 
         int penX = margin_ +
-                   shellTextWidth(chrome(1), promptPath.value) + 8;
+                   shellTextWidth(chrome(1), promptPath.content.value) + 8;
 
         OBJ::Text& symbol = chrome(6);
-        symbol.value = session_->continuing ? "..." : ">";
-        symbol.x = penX;
-        symbol.y = promptTextY;
-        symbol.color = palette_.symbol;
+        symbol.content.value = session_->state.continuing ? "..." : ">";
+        symbol.geometry.x = penX;
+        symbol.geometry.y = promptTextY;
+        symbol.style.color = palette_.semantic.symbol;
         symbol.draw(target);
 
-        penX += shellTextWidth(chrome(1), symbol.value) + 8;
+        penX += shellTextWidth(chrome(1), symbol.content.value) + 8;
 
         OBJ::Text& input = chrome(7);
-        input.value = session_->input;
-        input.x = penX;
-        input.y = promptTextY;
-        input.color = palette_.input;
+        input.content.value = session_->io.input;
+        input.geometry.x = penX;
+        input.geometry.y = promptTextY;
+        input.style.color = palette_.semantic.input;
         input.draw(target);
 
-        penX += shellTextWidth(chrome(1), input.value);
+        penX += shellTextWidth(chrome(1), input.content.value);
 
-        cursorShape_.x =
+        cursorShape_.bounds.x =
             static_cast<unsigned int>(std::max(0, penX));
-        cursorShape_.y = static_cast<unsigned int>(
+        cursorShape_.bounds.y = static_cast<unsigned int>(
             std::max(0, promptTextY + ascender - 3)
         );
-        cursorShape_.width =
+        cursorShape_.bounds.width =
             static_cast<unsigned int>(std::max(1, charWidth));
-        cursorShape_.height = 2;
+        cursorShape_.bounds.height = 2;
         OBJ::rectangle(target, cursorShape_);
 
         layoutButtons();
@@ -799,10 +1002,15 @@ public:
             drawSettings(target);
 
         drawButtons(target);
+
+        // The shell is a normal attachment host: children follow its draw
+        // target and are included in the persistent Bind graph.
+        Pixel::Bind::drawChildren(target, *this);
     }
 
 private:
     Shell::Session* session_ = nullptr;
+    std::string controlId_;
     int margin_ = 12;
     int targetWidth_ = 0;
     int targetHeight_ = 0;
@@ -817,7 +1025,7 @@ private:
     int mouseY_ = -1;
 
     OBJ::Shape cursorShape_;
-    std::unique_ptr<UI::AnimationExecution<OBJ::Shape>> cursorAnimation_;
+    BlinkClock::time_point blinkStart_ = BlinkClock::now();
 
     std::vector<std::unique_ptr<OBJ::Text>> lines_;
     std::vector<std::unique_ptr<OBJ::Text>> chrome_;
@@ -827,7 +1035,7 @@ private:
     void clampScroll() {
         scrollOffset_ = Pixel::IO::clampScrollOffset(
             scrollOffset_,
-            session_->output.size(),
+            session_->io.output.size(),
             std::max<std::size_t>(1, visibleRows_)
         );
     }
@@ -860,30 +1068,9 @@ private:
         return *chrome_[index];
     }
 
-    std::uint32_t lineColor(const std::string& value) const {
-        if (value.rfind("error:", 0) == 0 ||
-            Pixel::IO::containsIgnoreCase(value, "permission denied"))
-            return palette_.error;
-
-        if (value.rfind("> ", 0) == 0 || value.rfind("... ", 0) == 0)
-            return palette_.echo;
-
-        if (value == "True" || value == "False")
-            return palette_.boolean;
-
-        return shellTextColor;
-    }
-
-    void rebuildCursorAnimation() {
-        cursorAnimation_ = std::make_unique<
-            UI::AnimationExecution<OBJ::Shape>>(
-            cursorShape_,
-            makeCursorBlinkAnimation(
-                blinkDuration_,
-                palette_.cursorOn,
-                palette_.cursorOff
-            )
-        );
+    void resetCursorBlink() {
+        blinkStart_ = BlinkClock::now();
+        tick();
     }
 
     void ensureButtons() {
@@ -912,13 +1099,13 @@ private:
             button->text.text = definition.second;
             button->text.font = OBJ::FontPreset::JetBrainsMono;
             button->text.size = fontSize_;
-            button->text.color = palette_.buttonText;
+            button->text.color = palette_.settings.buttonText;
             button->text.center = true;
 
-            button->style.color = palette_.button;
-            button->style.hoverColor = palette_.buttonHover;
+            button->style.color = palette_.settings.button;
+            button->style.hoverColor = palette_.settings.buttonHover;
             button->style.pressedColor =
-                shellBlendColor(palette_.buttonHover, palette_.accent, 0.3f);
+                shellBlendColor(palette_.settings.buttonHover, palette_.settings.accent, 0.3f);
             button->style.rounded = true;
             button->style.smooth = true;
             button->style.cornerRadius = 6.0f;
@@ -930,13 +1117,13 @@ private:
                 applyButton(id);
             };
 
-            buttons_.push_back({definition.first, std::move(button)});
+            buttons_.push_back({{definition.first}, {std::move(button)}});
         }
 
         // Invisible click catcher: closes the settings overlay when the
         // click lands outside the panel. It is updated but never drawn.
         backdrop_ = std::make_unique<UI::Button>();
-        backdrop_->opacity = 0.0f;
+        backdrop_->motion.opacity = 0.0f;
         backdrop_->action.onClick = [this]() {
             if (!shellHit(settingsPanelRect(), mouseX_, mouseY_))
                 settingsOpen_ = false;
@@ -958,7 +1145,7 @@ private:
         const ShellRect panel = settingsPanelRect();
 
         if (backdrop_)
-            backdrop_->bounds = {
+            backdrop_->geometry = {
                 0,
                 0,
                 static_cast<unsigned int>(std::max(0, targetWidth_)),
@@ -966,21 +1153,21 @@ private:
             };
 
         for (ShellUiButton& entry : buttons_) {
-            UI::Button& button = *entry.button;
+            UI::Button& button = *entry.widget.button;
 
-            button.state.visible = buttonVisible(entry.id);
+            button.state.visible = buttonVisible(entry.identity.id);
             button.text.size = fontSize_;
-            button.text.color = palette_.buttonText;
-            button.style.color = buttonSelected(entry.id)
-                ? shellBlendColor(palette_.button, palette_.accent, 0.28f)
-                : palette_.button;
-            button.style.hoverColor = palette_.buttonHover;
+            button.text.color = palette_.settings.buttonText;
+            button.style.color = buttonSelected(entry.identity.id)
+                ? shellBlendColor(palette_.settings.button, palette_.settings.accent, 0.28f)
+                : palette_.settings.button;
+            button.style.hoverColor = palette_.settings.buttonHover;
             button.style.pressedColor =
-                shellBlendColor(palette_.buttonHover, palette_.accent, 0.3f);
+                shellBlendColor(palette_.settings.buttonHover, palette_.settings.accent, 0.3f);
 
             ShellRect rect {};
 
-            switch (entry.id) {
+            switch (entry.identity.id) {
                 case ShellButtonId::Settings:
                     rect = {
                         targetWidth_ - margin_ - 92,
@@ -991,49 +1178,49 @@ private:
                     break;
                 case ShellButtonId::Close:
                     rect = {
-                        panel.x + panel.width - 32,
-                        panel.y + 8,
+                        panel.geometry.x + panel.geometry.width - 32,
+                        panel.geometry.y + 8,
                         24,
                         22
                     };
                     break;
                 case ShellButtonId::ThemeDark:
-                    rect = {panel.x + 130, panel.y + 76, 92, 28};
+                    rect = {panel.geometry.x + 130, panel.geometry.y + 76, 92, 28};
                     break;
                 case ShellButtonId::ThemeSunny:
-                    rect = {panel.x + 232, panel.y + 76, 92, 28};
+                    rect = {panel.geometry.x + 232, panel.geometry.y + 76, 92, 28};
                     break;
                 case ShellButtonId::ThemeOcean:
-                    rect = {panel.x + 334, panel.y + 76, 92, 28};
+                    rect = {panel.geometry.x + 334, panel.geometry.y + 76, 92, 28};
                     break;
                 case ShellButtonId::Font14:
-                    rect = {panel.x + 130, panel.y + 146, 52, 28};
+                    rect = {panel.geometry.x + 130, panel.geometry.y + 146, 52, 28};
                     break;
                 case ShellButtonId::Font16:
-                    rect = {panel.x + 190, panel.y + 146, 52, 28};
+                    rect = {panel.geometry.x + 190, panel.geometry.y + 146, 52, 28};
                     break;
                 case ShellButtonId::Font18:
-                    rect = {panel.x + 250, panel.y + 146, 52, 28};
+                    rect = {panel.geometry.x + 250, panel.geometry.y + 146, 52, 28};
                     break;
                 case ShellButtonId::Font20:
-                    rect = {panel.x + 310, panel.y + 146, 52, 28};
+                    rect = {panel.geometry.x + 310, panel.geometry.y + 146, 52, 28};
                     break;
                 case ShellButtonId::BlinkSlow:
-                    rect = {panel.x + 130, panel.y + 216, 80, 28};
+                    rect = {panel.geometry.x + 130, panel.geometry.y + 216, 80, 28};
                     break;
                 case ShellButtonId::BlinkNormal:
-                    rect = {panel.x + 220, panel.y + 216, 80, 28};
+                    rect = {panel.geometry.x + 220, panel.geometry.y + 216, 80, 28};
                     break;
                 case ShellButtonId::BlinkFast:
-                    rect = {panel.x + 310, panel.y + 216, 80, 28};
+                    rect = {panel.geometry.x + 310, panel.geometry.y + 216, 80, 28};
                     break;
             }
 
-            button.bounds = {
-                rect.x,
-                rect.y,
-                static_cast<unsigned int>(std::max(0, rect.width)),
-                static_cast<unsigned int>(std::max(0, rect.height))
+            button.geometry = {
+                rect.geometry.x,
+                rect.geometry.y,
+                static_cast<unsigned int>(std::max(0, rect.geometry.width)),
+                static_cast<unsigned int>(std::max(0, rect.geometry.height))
             };
         }
     }
@@ -1044,11 +1231,11 @@ private:
 
     bool buttonSelected(ShellButtonId id) const {
         if (id == ShellButtonId::ThemeDark)
-            return palette_.headerBackground == darkShellPalette().headerBackground;
+            return palette_.chrome.headerBackground == darkShellPalette().chrome.headerBackground;
         if (id == ShellButtonId::ThemeSunny)
-            return palette_.headerBackground == sunnyShellPalette().headerBackground;
+            return palette_.chrome.headerBackground == sunnyShellPalette().chrome.headerBackground;
         if (id == ShellButtonId::ThemeOcean)
-            return palette_.headerBackground == oceanShellPalette().headerBackground;
+            return palette_.chrome.headerBackground == oceanShellPalette().chrome.headerBackground;
         if (id == ShellButtonId::Font14)
             return fontSize_ == 14;
         if (id == ShellButtonId::Font16)
@@ -1069,9 +1256,9 @@ private:
     template <typename Target>
     void drawButtons(Target& target) {
         for (ShellUiButton& entry : buttons_) {
-            UI::Button& button = *entry.button;
+            UI::Button& button = *entry.widget.button;
 
-            if (!buttonVisible(entry.id))
+            if (!buttonVisible(entry.identity.id))
                 continue;
 
             if constexpr (std::is_same_v<Target, UI::Window>) {
@@ -1088,65 +1275,65 @@ private:
 
         shellFillRect(
             target,
-            panel.x,
-            panel.y,
-            panel.width,
-            panel.height,
-            palette_.settingsBackground
+            panel.geometry.x,
+            panel.geometry.y,
+            panel.geometry.width,
+            panel.geometry.height,
+            palette_.settings.background
         );
 
-        shellFillRect(target, panel.x, panel.y, panel.width, 1, palette_.settingsBorder);
+        shellFillRect(target, panel.geometry.x, panel.geometry.y, panel.geometry.width, 1, palette_.settings.border);
         shellFillRect(
             target,
-            panel.x,
-            panel.y + panel.height - 1,
-            panel.width,
+            panel.geometry.x,
+            panel.geometry.y + panel.geometry.height - 1,
+            panel.geometry.width,
             1,
-            palette_.settingsBorder
+            palette_.settings.border
         );
-        shellFillRect(target, panel.x, panel.y, 1, panel.height, palette_.settingsBorder);
+        shellFillRect(target, panel.geometry.x, panel.geometry.y, 1, panel.geometry.height, palette_.settings.border);
         shellFillRect(
             target,
-            panel.x + panel.width - 1,
-            panel.y,
+            panel.geometry.x + panel.geometry.width - 1,
+            panel.geometry.y,
             1,
-            panel.height,
-            palette_.settingsBorder
+            panel.geometry.height,
+            palette_.settings.border
         );
 
         OBJ::Text& title = chrome(21);
-        title.value = "SHELL SETTINGS";
-        title.x = panel.x + 20;
-        title.y = panel.y + 14;
-        title.color = palette_.headerText;
+        title.content.value = "SHELL SETTINGS";
+        title.geometry.x = panel.geometry.x + 20;
+        title.geometry.y = panel.geometry.y + 14;
+        title.style.color = palette_.chrome.headerText;
         title.draw(target);
 
         OBJ::Text& themeLabel = chrome(22);
-        themeLabel.value = "Theme";
-        themeLabel.x = panel.x + 30;
-        themeLabel.y = panel.y + 80;
-        themeLabel.color = palette_.cwd;
+        themeLabel.content.value = "Theme";
+        themeLabel.geometry.x = panel.geometry.x + 30;
+        themeLabel.geometry.y = panel.geometry.y + 80;
+        themeLabel.style.color = palette_.semantic.cwd;
         themeLabel.draw(target);
 
         OBJ::Text& fontLabel = chrome(23);
-        fontLabel.value = "Font size";
-        fontLabel.x = panel.x + 30;
-        fontLabel.y = panel.y + 150;
-        fontLabel.color = palette_.cwd;
+        fontLabel.content.value = "Font size";
+        fontLabel.geometry.x = panel.geometry.x + 30;
+        fontLabel.geometry.y = panel.geometry.y + 150;
+        fontLabel.style.color = palette_.semantic.cwd;
         fontLabel.draw(target);
 
         OBJ::Text& blinkLabel = chrome(24);
-        blinkLabel.value = "Cursor";
-        blinkLabel.x = panel.x + 30;
-        blinkLabel.y = panel.y + 220;
-        blinkLabel.color = palette_.cwd;
+        blinkLabel.content.value = "Cursor";
+        blinkLabel.geometry.x = panel.geometry.x + 30;
+        blinkLabel.geometry.y = panel.geometry.y + 220;
+        blinkLabel.style.color = palette_.semantic.cwd;
         blinkLabel.draw(target);
 
         OBJ::Text& footer = chrome(25);
-        footer.value = "Click a value to apply - Esc closes";
-        footer.x = panel.x + 30;
-        footer.y = panel.y + panel.height - 30;
-        footer.color = palette_.hint;
+        footer.content.value = "Click a value to apply - Esc closes";
+        footer.geometry.x = panel.geometry.x + 30;
+        footer.geometry.y = panel.geometry.y + panel.geometry.height - 30;
+        footer.style.color = palette_.semantic.hint;
         footer.draw(target);
 
     }
@@ -1174,15 +1361,15 @@ private:
                 break;
             case ShellButtonId::ThemeDark:
                 palette_ = darkShellPalette();
-                rebuildCursorAnimation();
+                tick();
                 break;
             case ShellButtonId::ThemeSunny:
                 palette_ = sunnyShellPalette();
-                rebuildCursorAnimation();
+                tick();
                 break;
             case ShellButtonId::ThemeOcean:
                 palette_ = oceanShellPalette();
-                rebuildCursorAnimation();
+                tick();
                 break;
             case ShellButtonId::Font14:
                 setFontSize(14);
@@ -1228,7 +1415,8 @@ using Pixel::Shell::shellTextColor;
 
 namespace Pixel {
 
-// Shorthand requested by UI users: Pixel::Animation == Pixel::UI::Animation.
+// Compatibility alias: old code used Pixel::Animation. The canonical path is
+// Pixel::UI::Animation (with Animation::Factory). Do not add more short-cuts.
 using Animation = UI::Animation;
 
 } // namespace Pixel

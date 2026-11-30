@@ -16,14 +16,30 @@ enum class TokenKind {
     End
 };
 
+// A quoted token remembers which quote character enclosed it: single quotes
+// suppress variable expansion, double quotes do not.
+enum class QuoteKind {
+    None,
+    Single,
+    Double
+};
+
 struct Token {
-    TokenKind kind = TokenKind::End;
-    std::string text;
-    int line = 1;
+    struct Identity {
+        TokenKind kind = TokenKind::End;
+        int line = 1;
+    } identity;
+
+    struct Content {
+        std::string text;
+        QuoteKind quote = QuoteKind::None;
+    } content;
 
     // Source offsets let the parser distinguish "grep -i" from "a - b".
-    std::size_t start = 0;
-    std::size_t end = 0;
+    struct Location {
+        std::size_t start = 0;
+        std::size_t end = 0;
+    } location;
 };
 
 inline bool isIdentifierStart(unsigned char c) {
@@ -50,9 +66,18 @@ inline bool isIdentifierContinue(unsigned char c, char previous, char next) {
     return false;
 }
 
-inline std::vector<Token> tokenize(const std::string& input) {
+// When `unterminatedQuote` is provided it is set if the input ends while a
+// quoted string is still open. Callers can then ask for another line instead
+// of silently running a truncated command.
+inline std::vector<Token> tokenize(
+    const std::string& input,
+    bool* unterminatedQuote = nullptr
+) {
     std::vector<Token> tokens;
     tokens.reserve(input.size() / 4 + 8);
+
+    if (unterminatedQuote)
+        *unterminatedQuote = false;
 
     std::size_t i = 0;
     int line = 1;
@@ -61,14 +86,13 @@ inline std::vector<Token> tokenize(const std::string& input) {
         TokenKind kind,
         std::string text,
         std::size_t start,
-        std::size_t end
+        std::size_t end,
+        QuoteKind quote = QuoteKind::None
     ) {
         tokens.push_back(Token {
-            kind,
-            std::move(text),
-            line,
-            start,
-            end
+            {kind, line},
+            {std::move(text), quote},
+            {start, end}
         });
     };
 
@@ -84,6 +108,21 @@ inline std::vector<Token> tokenize(const std::string& input) {
 
         if (c == '\r' || c == ' ' || c == '\t') {
             ++i;
+            continue;
+        }
+
+        // Keep an escaped character with its backslash so the word stays
+        // contiguous ("file\#1"). The interpreter unescapes builtin words,
+        // while the original source is still handed to /bin/sh unchanged.
+        if (c == '\\' && i + 1 < input.size() && input[i + 1] != '\n') {
+            const std::size_t start = i;
+            push(
+                TokenKind::Symbol,
+                input.substr(i, 2),
+                start,
+                i + 2
+            );
+            i += 2;
             continue;
         }
 
@@ -108,13 +147,30 @@ inline std::vector<Token> tokenize(const std::string& input) {
 
         if (c == '"' || c == '\'') {
             const std::size_t start = i;
-            const char quote = c;
+            const char quoteChar = c;
+            const QuoteKind quote = quoteChar == '\''
+                ? QuoteKind::Single
+                : QuoteKind::Double;
             ++i;
 
             std::string value;
+            bool closed = false;
 
-            while (i < input.size() && input[i] != quote) {
-                if (input[i] == '\\' && i + 1 < input.size()) {
+            while (i < input.size()) {
+                if (input[i] == quoteChar) {
+                    closed = true;
+                    ++i;
+                    break;
+                }
+
+                if (input[i] == '\\') {
+                    if (i + 1 >= input.size()) {
+                        if (unterminatedQuote)
+                            *unterminatedQuote = true;
+                        i = input.size();
+                        break;
+                    }
+
                     const char escaped = input[i + 1];
 
                     switch (escaped) {
@@ -123,6 +179,9 @@ inline std::vector<Token> tokenize(const std::string& input) {
                         case 'r': value.push_back('\r'); break;
                         default: value.push_back(escaped); break;
                     }
+
+                    if (escaped == '\n')
+                        ++line;
 
                     i += 2;
                     continue;
@@ -135,10 +194,16 @@ inline std::vector<Token> tokenize(const std::string& input) {
                 ++i;
             }
 
-            if (i < input.size())
-                ++i; // closing quote
+            if (!closed && unterminatedQuote)
+                *unterminatedQuote = true;
 
-            push(TokenKind::String, std::move(value), start, i);
+            push(
+                TokenKind::String,
+                std::move(value),
+                start,
+                i,
+                quote
+            );
             continue;
         }
 
@@ -165,6 +230,29 @@ inline std::vector<Token> tokenize(const std::string& input) {
                 i
             );
             continue;
+        }
+
+        // Keep "${NAME}" as one identifier token. Otherwise '}' would look
+        // like the end of an if-block to the parser, even in a command word
+        // such as "echo ${HOME}/bin".
+        if (c == '$' && i + 1 < input.size() && input[i + 1] == '{') {
+            const std::size_t start = i;
+            std::size_t close = i + 2;
+
+            while (close < input.size() && input[close] != '}')
+                ++close;
+
+            if (close < input.size()) {
+                ++close;
+                push(
+                    TokenKind::Identifier,
+                    input.substr(start, close - start),
+                    start,
+                    close
+                );
+                i = close;
+                continue;
+            }
         }
 
         if (isIdentifierStart(static_cast<unsigned char>(c))) {

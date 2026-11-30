@@ -8,20 +8,20 @@ int main() {
     constexpr int reps = 300;
 
     Pixel::OBJ::Shape rectangle;
-    rectangle.x = 300;
-    rectangle.y = 200;
-    rectangle.width = 200;
-    rectangle.height = 200;
-    rectangle.color = 0xFF336699u;
-    rectangle.isFilled = true;
+    rectangle.bounds.x = 300;
+    rectangle.bounds.y = 200;
+    rectangle.bounds.width = 200;
+    rectangle.bounds.height = 200;
+    rectangle.style.color = 0xFF336699u;
+    rectangle.style.isFilled = true;
 
     Pixel::OBJ::Shape circle;
-    circle.x = 350;
-    circle.y = 250;
-    circle.width = 100;
-    circle.height = 100;
-    circle.color = 0xFFFFCC00u;
-    circle.isFilled = true;
+    circle.bounds.x = 350;
+    circle.bounds.y = 250;
+    circle.bounds.width = 100;
+    circle.bounds.height = 100;
+    circle.style.color = 0xFFFFCC00u;
+    circle.style.isFilled = true;
 
     PixelBench::bench("buffer clear 800x600", reps, [&] {
         buffer.clear();
@@ -30,31 +30,31 @@ int main() {
 
     PixelBench::bench("rectangle 200x200 opaque", reps, [&] {
         buffer.clear();
-        Pixel::OBJ::rectangle(buffer, rectangle, rectangle.color);
+        Pixel::OBJ::rectangle(buffer, rectangle, rectangle.style.color);
         return PixelBench::checksum(buffer.pixels);
     });
 
     PixelBench::bench("circle 100x100 smooth=false", reps, [&] {
         buffer.clear();
-        circle.smooth = false;
+        circle.style.smooth = false;
         Pixel::OBJ::circle(buffer, circle);
         return PixelBench::checksum(buffer.pixels);
     });
 
     PixelBench::bench("circle 100x100 smooth=true filled", reps, [&] {
         buffer.clear();
-        circle.smooth = true;
-        circle.isFilled = true;
+        circle.style.smooth = true;
+        circle.style.isFilled = true;
         Pixel::OBJ::circle(buffer, circle);
         return PixelBench::checksum(buffer.pixels);
     });
 
     PixelBench::bench("circle 100x100 smooth=true outline", reps, [&] {
         buffer.clear();
-        circle.smooth = true;
-        circle.isFilled = false;
+        circle.style.smooth = true;
+        circle.style.isFilled = false;
         Pixel::OBJ::circle(buffer, circle);
-        circle.isFilled = true;
+        circle.style.isFilled = true;
         return PixelBench::checksum(buffer.pixels);
     });
 
@@ -72,7 +72,7 @@ int main() {
             Pixel::TransformedTarget<PixelBench::Buffer> adapted(
                 buffer, transform
             );
-            Pixel::OBJ::rectangle(adapted, rectangle, rectangle.color);
+            Pixel::OBJ::rectangle(adapted, rectangle, rectangle.style.color);
         }
 
         return PixelBench::checksum(buffer.pixels);
@@ -90,7 +90,7 @@ int main() {
             Pixel::TransformedTarget<PixelBench::Buffer> adapted(
                 buffer, transform
             );
-            Pixel::OBJ::rectangle(adapted, rectangle, rectangle.color);
+            Pixel::OBJ::rectangle(adapted, rectangle, rectangle.style.color);
         }
 
         return PixelBench::checksum(buffer.pixels);

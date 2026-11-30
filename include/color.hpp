@@ -179,7 +179,9 @@ constexpr std::uint32_t RGBA_CORAL   = 0xFFFF7F50;
 constexpr std::uint32_t RGBA_RED2    = 0xFFFF3333;
 constexpr std::uint32_t RGBA_BROWN   = 0xFFA52A2A;
 constexpr std::uint32_t RGBA_MAROON  = 0xFF800000;
-constexpr std::uint32_t RGBADARKRED = 0xFF8B0000;
+constexpr std::uint32_t RGBA_DARKRED = 0xFF8B0000;
+[[deprecated("use Color::RGBA_DARKRED")]]
+constexpr std::uint32_t RGBADARKRED = RGBA_DARKRED;
 
 // Green Spectrum (29–38)
 constexpr std::uint32_t RGBA_LGREEN   = 0xFF77FF77;
@@ -198,7 +200,9 @@ constexpr std::uint32_t RGBA_LBLUE    = 0xFF7777FF;
 constexpr std::uint32_t RGBA_NAVY     = 0xFF000080;
 constexpr std::uint32_t RGBA_COBALT   = 0xFF0047AB;
 constexpr std::uint32_t RGBA_SKYBLUE  = 0xFF87CEEB;
-constexpr std::uint32_t RGBA_ZURE    = 0xFF007FFF;
+constexpr std::uint32_t RGBA_AZURE    = 0xFF007FFF;
+[[deprecated("use Color::RGBA_AZURE")]]
+constexpr std::uint32_t RGBA_ZURE    = RGBA_AZURE;
 constexpr std::uint32_t RGBA_STEEL    = 0xFF4682B4;
 constexpr std::uint32_t RGBA_DODGER   = 0xFF1E90FF;
 constexpr std::uint32_t RGBA_BLUE2    = 0xFF0000EE;
